@@ -298,9 +298,10 @@ class Panel(QWidget, Interface, Training):
         self.pack_btn.limit(self.busy or need_mods)
         if not self.demo:
             self.shader_btn.limit(self.busy)
+            self.manager.controls()
         self.copy_jars.limit(need_mods)
         self.mod_hint.setText(
-            "Для обычного ZIP нужны общие моды. Сборку с шейдерами можно создать сразу."
+            "Клиент с шейдерами и программа обновления доступны в разделе «Для друзей»."
             if not self.jarlist.count()
             else self.pack_btn.reason
             or "Снимите отметки с серверных модов. Отправьте готовый ZIP друзьям для установки в профиль Forge."
@@ -395,18 +396,17 @@ class Panel(QWidget, Interface, Training):
         jars = (
             ["MoreTrees.jar", "ServerTools.jar"] if self.demo else [p.name for p in files.common_jars()]
         )
-        existing = {
-            self.jarlist.item(i).text(): self.jarlist.item(i).checkState()
-            for i in range(self.jarlist.count())
-        }
         self.jarlist.blockSignals(True)
         self.jarlist.clear()
         for name in jars:
             item = QListWidgetItem(name, self.jarlist)
-            item.setCheckState(Qt.Checked if self.demo else existing.get(name, Qt.Checked))
+            private = not self.demo and name in self.manager.private
+            item.setCheckState(Qt.Unchecked if private else Qt.Checked)
         self.jarlist.blockSignals(False)
         self.empty_mods.setVisible(not jars)
         self.jarlist.setVisible(bool(jars))
+        if not self.demo:
+            self.manager.refresh()
         self.controls()
 
     def reload_archives(self):
@@ -574,6 +574,8 @@ class Panel(QWidget, Interface, Training):
                     self.players_text = fields[1]
                 self.note(("Интернет  •  " if i else "На ПК  •  ") + msg)
                 self.controls()
+            elif event == "mods":
+                self.manager.done(data)
             elif event == "job":
                 self.busy = ""
                 self.reload_archives()
@@ -718,6 +720,8 @@ if __name__ == "__main__":
             panel.navigate(5)
         elif "--help" in sys.argv:
             panel.navigate(6)
+        elif "--mods" in sys.argv:
+            panel.navigate(2)
         panel.show()
         if "--start" in sys.argv:
             QTimer.singleShot(300, panel.start)

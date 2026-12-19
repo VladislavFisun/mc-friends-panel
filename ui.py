@@ -400,38 +400,26 @@ class Interface:
 
     def mods(self, area):
         if not self.demo:
-            graphics = card(area, pad=16)
-            title = row(graphics)
-            label(title, "Шейдеры для игроков", "title", 1)
-            self.shader_btn = self.btn(title, "Собрать .mrpack", self.export_shaders, "primary")
-            self.shader_btn.setIcon(icon("cube", "#ffffff"))
-            label(
-                graphics,
-                "Complementary Reimagined  ·  Unbound  ·  MakeUp Ultra Fast",
-                "ok",
-                wrap=True,
-            )
-            label(
-                graphics,
-                "Файл для Modrinth App включает выбранные ниже моды. "
-                "По умолчанию включён Reimagined. Сменить его можно в настройках графики Minecraft.",
-                "muted",
-                wrap=True,
-            )
+            from mod_manager import ModManager
+
+            self.manager = ModManager(self, area)
+            area = self.manager.server
         body = card(area, 1)
         head = row(body)
-        label(head, "Моды для Forge 1.20.1", "title", 1)
+        label(head, "Моды Forge 1.20.1", "title", 1)
         self.btn(head, "Открыть папку модов", lambda: self.folder("mods"))
         self.btn(head, "Обновить", self.reload_mods, "quiet")
         label(
             body,
-            "Перед изменениями остановите сервер и создайте копию мира. Поместите файлы .jar и их зависимости в папку модов, затем нажмите «Обновить».",
+            "Отмеченные моды получат все игроки. Снимите отметку с серверных модов. e4mc всегда остаётся на сервере. Перед изменениями создайте копию мира.",
             wrap=True,
         )
         self.jarlist = QListWidget()
         self.jarlist.setMinimumHeight(100)
         body.addWidget(self.jarlist, 1)
         self.jarlist.itemChanged.connect(self.controls)
+        if not self.demo:
+            self.jarlist.itemChanged.connect(self.manager.save_choice)
         self.empty_mods = label(
             body,
             "Общих модов пока нет\n\nДобавьте файлы .jar в папку модов и нажмите «Обновить».\nМод e4mc нужен только серверу и в ZIP не попадёт.",

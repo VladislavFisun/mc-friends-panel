@@ -47,6 +47,12 @@ def install():
             ],
             check=True,
         )
+    if not (TOOLS / "build-mods/cryptography").is_dir():
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--only-binary=:all:",
+             "--target", TOOLS / "build-mods", "cryptography==51.0.1", "packaging==26.4"],
+            check=True,
+        )
     if not files.JAVA.exists():
         java = fetch(
             "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_windows_hotspot_17.0.21.1_2.zip",
