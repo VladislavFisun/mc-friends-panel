@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 import cloud_sync as sync
+import desktop_packs
 import files
 import modsync
 from tox_access import GuestList
@@ -89,6 +90,7 @@ class Library:
             "read": {},
             "mainTitle": "Мой мир",
             "mainArt": 0,
+            "packs": {},
         }
         self.prefs.update(load(self.path, {}))
         if not self.valid_art(self.prefs["mainArt"]):
@@ -104,7 +106,12 @@ class Library:
         ):
             return False
         path = self.covers / art
-        return path.is_file() and not path.is_symlink()
+        return (
+            not self.covers.is_symlink()
+            and not self.covers.is_junction()
+            and path.is_file()
+            and not path.is_symlink()
+        )
 
     def add_cover(self, path):
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice
@@ -130,6 +137,7 @@ class Library:
         check(not reader.read().isNull(), "Не удалось прочитать изображение.")
         name = hashlib.sha256(content).hexdigest() + "." + fmt
         self.covers.mkdir(exist_ok=True)
+        modsync.plain(self.covers)
         temp = self.covers / (uuid.uuid4().hex + ".tmp")
         try:
             temp.write_bytes(content)
@@ -140,10 +148,47 @@ class Library:
             self.custom.append(name)
         return name
 
+    def remove_cover(self, name):
+        check(name in self.custom and self.valid_art(name), "Обложка не найдена.")
+        for key, world in self.worlds.items():
+            if world["art"] == name:
+                self.rename(key, world["title"], 0)
+        if self.prefs.get("cloudArt") == name:
+            self.save(cloudArt=0)
+        (self.covers / name).unlink()
+        self.custom.remove(name)
+
     def save(self, **values):
         merged = {**self.prefs, **values}
         modsync.atomic(self.path, merged)
         self.prefs = merged
+
+    def pack_id(self, profile):
+        return next(
+            (k for k, v in self.prefs["packs"].items() if Path(v) == profile), None
+        )
+
+    def add_pack(self, folder, name):
+        folder = Path(folder)
+        check(
+            folder.is_absolute()
+            and folder.name.casefold() == "versions"
+            and name in desktop_packs.profiles(folder),
+            "Сборка не найдена в папке versions.",
+        )
+        profile = folder / name
+        check(not self.pack_id(profile), "Сборка уже добавлена.")
+        key = uuid.uuid4().hex
+        self.save(packs={**self.prefs["packs"], key: str(profile)})
+        return key
+
+    def pack(self, key):
+        check(key in self.prefs["packs"], "Сборка не найдена.")
+        return Path(self.prefs["packs"][key])
+
+    def remove_pack(self, key):
+        self.pack(key)
+        self.save(packs={k: v for k, v in self.prefs["packs"].items() if k != key})
 
     def refresh(self):
         self.worlds = {
@@ -162,6 +207,8 @@ class Library:
                     "title": item["title"],
                     "art": item["art"] if self.valid_art(item.get("art")) else 0,
                 }
+                if item.get("pack"):
+                    self.worlds[folder.name]["pack"] = item["pack"]
         if self.prefs["active"] not in self.worlds:
             self.prefs["active"] = "main"
 
@@ -181,7 +228,7 @@ class Library:
 
     def rename(self, key, title, art):
         self.server(key)
-        item = {"title": clean(title, 48), "art": art}
+        item = {**self.worlds[key], "title": clean(title, 48), "art": art}
         check(self.valid_art(art), "Выберите обложку из галереи.")
         if key == "main":
             self.save(mainTitle=title, mainArt=art)
@@ -189,9 +236,20 @@ class Library:
             modsync.atomic(self.home / key / "world.json", item)
         self.worlds[key] = item
 
-    def create(self, source, title, art, clone):
+    def create(self, source, title, art, clone, selection=None):
+        profile = None
+        if selection is not None:
+            check(
+                not clone and isinstance(selection, dict), "Проверьте выбранную сборку."
+            )
+            profile = self.pack(selection.get("id"))
+            source = "main"
         server = self.server(source)
         item = {"title": clean(title, 48), "art": art}
+        if profile:
+            item["pack"] = profile.name
+        elif self.worlds[source].get("pack"):
+            item["pack"] = self.worlds[source]["pack"]
         check(self.valid_art(art), "Выберите обложку из галереи.")
         check((server / "server.properties").is_file(), "Сначала установите Forge.")
         if clone:
@@ -217,6 +275,10 @@ class Library:
         }
         if clone:
             roots.add("world")
+        if profile:
+            roots.difference_update(
+                {"mods", "config", "defaultconfigs", "kubejs", "scripts"}
+            )
         with tempfile.TemporaryDirectory(dir=self.home) as tmp:
             stage = Path(tmp) / key
             target = stage / "server"
@@ -231,6 +293,13 @@ class Library:
                     dest = target / path.relative_to(server)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, dest)
+            if profile:
+                # Keep the host's tunnel settings and isolate the new mod set.
+                for rel in (Path("mods") / files.RELAY, Path("config/e4mc/e4mc.toml")):
+                    dest = target / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(server / rel, dest)
+                desktop_packs.install(profile, selection, target / "mods")
             check(
                 (target / "server.properties").is_file(), "Проверьте настройки сервера."
             )

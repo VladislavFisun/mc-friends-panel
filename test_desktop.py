@@ -9,9 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import desktop_packs
+import files
 import tl_profile
 from desktop_state import Library
 from panel import Panel, QApplication, Qt
+from test_modsync import jar
 from test_tox import CHAT, PEER, Base, sample
 
 try:
@@ -99,6 +102,93 @@ class LibraryTests(unittest.TestCase):
         ):
             self.lib.create("main", "Ошибка", 0, True)
         self.assertEqual(list(self.lib.home.iterdir()), [self.lib.home / key])
+
+    def test_removing_cover_resets_all_uses_and_keeps_original(self):
+        source = self.server / "mine.png"
+        image = Path("design/assets/valley.png").read_bytes()
+        source.write_bytes(image)
+        name = self.lib.add_cover(source)
+        self.lib.rename("main", "Главный", name)
+        self.lib.save(cloudArt=name)
+        key = self.lib.create("main", "Копия", name, True)
+        self.lib.refresh()
+        for invalid in [0, "../mine.png", "fake.png"]:
+            with self.assertRaises(ValueError):
+                self.lib.remove_cover(invalid)
+        self.lib.remove_cover(name)
+        other = Library(self.server, self.lib.home)
+        self.assertEqual(other.custom, [])
+        self.assertEqual(other.prefs["cloudArt"], 0)
+        self.assertEqual(other.describe("main")["art"], 0)
+        self.assertEqual(other.describe(key)["art"], 0)
+        self.assertEqual(source.read_bytes(), image)
+        self.assertFalse((other.covers / name).exists())
+
+    def pack_fixture(self):
+        (self.server / "mods" / files.RELAY).write_bytes(jar("e4mc", "6"))
+        (self.server / "config/e4mc").mkdir()
+        (self.server / "config/e4mc/e4mc.toml").write_text("hostEnabled = false")
+        profile = self.server.parent / "Игра/versions/Сборка"
+        folder = profile / "mods"
+        folder.mkdir(parents=True)
+        (folder / "items%2B1.0.jar").write_bytes(jar("items", "1"))
+        (folder / "oculus.jar").write_bytes(jar("oculus", "1"))
+        (folder / "old.jar.disabled").write_bytes(b"disabled")
+        (folder / "unknown.jar").write_bytes(b"not a Forge mod")
+        key = self.lib.add_pack(profile.parent, profile.name)
+        preview = desktop_packs.preview(profile)
+        return profile, key, dict(id=key, revision=preview["revision"], mods=[0])
+
+    def test_pack_import_selection_and_removal_leave_game_and_world_intact(self):
+        profile, key, selection = self.pack_fixture()
+        for name in (profile.name, "../Сборка", "missing"):
+            with self.assertRaises(ValueError):
+                self.lib.add_pack(profile.parent, name)
+        other = Library(self.server, self.lib.home)
+        self.assertEqual(other.pack(key), profile)
+        mods = desktop_packs.preview(profile)["mods"]
+        self.assertEqual(len(mods), 3)
+        self.assertTrue(mods[1]["hint"])
+        self.assertTrue(mods[2]["locked"])
+        world = other.create("main", "Сервер", 0, False, selection)
+        other.refresh()
+        other.rename(world, "Новый", 0)
+        other.remove_pack(key)
+        last = Library(self.server, other.home)
+        self.assertFalse(last.prefs["packs"])
+        self.assertEqual(last.describe(world)["pack"], profile.name)
+        self.assertEqual(
+            set(last.describe(world)["mods"]), {"items%2B1.0.jar", files.RELAY}
+        )
+        self.assertFalse((last.server(world) / "config/example.toml").exists())
+        self.assertTrue((last.server(world) / "config/e4mc/e4mc.toml").is_file())
+        self.assertEqual((self.server / "mods/test.jar").read_bytes(), b"fixture")
+        self.assertEqual(len(list((profile / "mods").iterdir())), 4)
+        self.assertTrue(last.add_pack(profile.parent, profile.name))
+
+    def test_pack_rejects_stale_unknown_or_incompatible_mod_selection(self):
+        profile, key, selection = self.pack_fixture()
+        for bad in (
+            dict(mods=[-1]),
+            dict(mods=[2]),
+            dict(id="../wrong"),
+            dict(mods=[0, 0]),
+        ):
+            with self.assertRaises(ValueError):
+                self.lib.create("main", "Сервер", 0, False, {**selection, **bad})
+        meta = profile / (profile.name + ".json")
+        meta.write_text(
+            '{"libraries":[{"name":"net.minecraftforge:fmlloader:1.21.1-52.0"}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "1.21.1"):
+            self.lib.create("main", "Сервер", 0, False, selection)
+        meta.write_text("{}")
+        (profile / "mods/items%2B1.0.jar").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "изменился"):
+            self.lib.create("main", "Сервер", 0, False, selection)
+        self.assertEqual(list(self.lib.home.iterdir()), [self.lib.path])
+        profile.rename(profile.with_name("Перенесено"))
+        self.lib.remove_pack(key)
 
     def test_guest_access_does_not_transfer(self):
         guest = '[{"name":"Guest"}]'
@@ -236,6 +326,17 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(self.js("$('.hero h2').textContent"), "Мой мир")
                 self.assertEqual(self.js("$$('canvas').length"), 0)
                 self.assertFalse(w.network.worker)
+                self.js("act('settings')")
+                self.assertTrue(self.js("!!$('[data-a=network]')"))
+                self.js("act('network')")
+                self.assertEqual(
+                    self.js("$('[data-a=automatic]').textContent"), "Подключить Tox"
+                )
+                for action in ("profile", "addfriends", "find"):
+                    self.js(f"act('{action}')")
+                    self.assertFalse(
+                        self.js("!!$('[data-a=network],[data-a=automatic]')")
+                    )
                 self.js(
                     "act('profile');$('#nickname').value='Player';act('saveprofile')"
                 )
@@ -266,8 +367,19 @@ class DesktopTests(unittest.TestCase):
                 )
                 self.wait(300)
                 self.assertGreater(self.js("checkCover.naturalWidth"), 0)
+                self.js("$('.change-cover').click();$('[data-a=coverRemove]').click()")
+                self.assertIn("Мой мир", self.js("$('.affected-worlds').innerText"))
+                self.js("act('coverCancel')")
+                self.assertTrue(self.js("!!$('#cover-preview .photo')"))
+                self.js("act('coverRemove');act('coverConfirm')")
+                self.wait(200)
+                self.assertTrue(self.js("!!$('.hero .sunset')"))
+                self.assertFalse(self.js("!!$('[data-a=coverRemove]')"))
+                self.assertEqual(w.desktop.library.custom, [])
                 version_dir = Path(tmp) / "Игра" / "versions"
-                (version_dir / "Forge Test" / "mods").mkdir(parents=True)
+                mods = version_dir / "Forge Test" / "mods"
+                mods.mkdir(parents=True)
+                (mods / "test.jar").write_bytes(jar("test", "1"))
                 with (
                     patch.object(tl_profile, "PREFS", Path(tmp) / "launcher.json"),
                     patch(
@@ -281,6 +393,37 @@ class DesktopTests(unittest.TestCase):
                         self.js("$('#versionPath').value"), str(version_dir)
                     )
                     self.assertEqual(tl_profile.settings()[0], str(version_dir.parent))
+                    self.js("$('#pack-choices [data-a=\"packAdd:0\"]').click()")
+                    self.wait(240)
+                    self.assertEqual(self.js("page"), "packs")
+                    self.assertEqual(
+                        self.js("$('.pack-row b').textContent"), "Forge Test"
+                    )
+                    self.js("$('.pack-row .session-main').click()")
+                    self.wait(220)
+                    self.assertIn("test.jar", self.js("$('#pack-preview').textContent"))
+                    self.js("$('#overlay [data-a^=packNew]').click()")
+                    self.wait(220)
+                    self.assertEqual(self.js("$('#title').value"), "Forge Test")
+                    self.assertTrue(self.js("!!$('[data-pack-mod]:checked')"))
+                    with patch.object(w.desktop, "work") as work:
+                        self.js("act('saveworld')")
+                        self.wait(200)
+                        self.assertEqual(work.call_args.args[1].args[-1]["mods"], [0])
+                    self.js("act('close')")
+                    self.wait(180)
+                    self.js("$('.pack-row .remove-link').click();act('close')")
+                    self.wait(180)
+                    self.assertTrue(self.js("!!$('.pack-row')"))
+                    self.js(
+                        "$('.pack-row .remove-link').click();$('#overlay .danger').click()"
+                    )
+                    self.wait(220)
+                    self.assertFalse(self.js("!!$('.pack-row')"))
+                    self.assertTrue((mods / "test.jar").is_file())
+                    self.js("$('[data-a=addPack]').click()")
+                    self.wait(200)
+                    self.assertTrue(self.js("!!$('[data-a=\"packAdd:0\"]')"))
                     self.js("act('close')")
                     self.wait(200)
                 key = "af" * 32
@@ -303,6 +446,9 @@ class DesktopTests(unittest.TestCase):
                     self.js(f"go('{page}')")
                     self.assertTrue(self.js("!!$('#page header')"), page)
                     self.assertFalse(self.js("!!$('#page img')"))
+                    self.assertFalse(
+                        self.js("!!$('[data-a=network],[data-a=automatic]')"), page
+                    )
                 self.assertTrue(self.js("!!$('#msg')"))
                 self.js("act('addfriends');hits('игро')")
                 self.assertEqual(self.js("$$('.hit').length"), 1)

@@ -110,7 +110,6 @@ const requests = () => state.events.filter((e) => e.kind !== "chat" && e.kind !=
 const pending = () => requests().filter((e) => e.state === "pending" && !e.sent);
 const emptyBlock = (icon, title, sub, action = "") =>
   `<div class="blank entry">${ic(icon, 22)}<div class="grow"><b>${title}</b><small>${sub}</small></div>${action}</div>`;
-const toxButton = () => btn("network", ic("signal", 16) + "Сеть Tox", "soft small");
 const networkHint = () =>
   state.error
     ? esc(state.error)
@@ -119,10 +118,10 @@ const networkHint = () =>
       : state.retrying
         ? "Пробуем восстановить соединение автоматически."
         : !state.coverage.length
-          ? "Ищем участников Tox. Список обновится автоматически."
+          ? "Ищем игроков. Список обновится автоматически."
           : "Доступны участники общих групп и недавние встречи.";
 const connectBlock = () =>
-  emptyBlock("globe", state.coverage.length ? "Пока нет открытых игр" : net(), networkHint(), toxButton());
+  emptyBlock("globe", state.coverage.length ? "Пока нет открытых игр" : net(), networkHint());
 function rail() {
   const counters = {
     sessions: sessions().length,
@@ -173,7 +172,7 @@ function sidebar() {
   $("#friends").innerHTML =
     `<div class="friendTop"><h2>Друзья</h2>${count(f.length)}<span class="grow"></span>${ib("addfriends", "user-round-plus", "Поиск друзей")}${ib("pals", "panel-right-close", "Свернуть друзей")}</div><div class="f-scroll">${invites().slice(0, 2).map(invitation).join("")}
 ${f.length ? list("В сети", on) + list("Не в сети", off) : `<div class="buddy"><span class="stack">${face(1, 38)}${face(4, 38)}${face(2, 38)}</span><b>Играйте вместе</b><p>${state.coverage.length ? "Найдите друзей по нику и пригласите их в свой мир." : networkHint()}</p>${btn("addfriends", ic("user-round-plus", 15) + "Найти друзей", "soft small")}</div>`}</div>
-${btn("network", `<i class="live ${state.network ? "" : "muted-dot"}"></i>Tox · ${net()}<span class="grow"></span>${ic("signal", 16)}`, "connection")}`;
+<div class="connection"><i class="live ${state.network ? "" : "muted-dot"}"></i>${net()}<span class="grow"></span>${ic("signal", 16)}</div>`;
 }
 const row = (w) =>
   `<div class="session entry">${btn("world:" + w.id, desktopArt(w, "thumb") + `<span class="twoline"><b>${esc(w.title)}</b><small>${summary(w)}${w.remote ? " · " + person(w.id) : ""}</small></span>`, "session-main")}<span class="ping">${active(w) ? '<i class="live"></i>' : ic("hard-drive", 16)}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span>${btn("world:" + w.id, "Открыть", "soft small")}</div>`;
@@ -222,12 +221,7 @@ function alerts() {
     .join("");
   return (
     invites().map(invitation).join("") + html ||
-    emptyBlock(
-      "bell",
-      "Уведомлений пока нет",
-      "Здесь появятся приглашения, заявки и решения хостов.",
-      state.service ? "" : toxButton(),
-    )
+    emptyBlock("bell", "Уведомлений пока нет", "Здесь появятся приглашения, заявки и решения хостов.")
   );
 }
 function conversation() {
@@ -248,18 +242,14 @@ function conversation() {
 <form id="say" class="field"><input aria-label="Сообщение" id="msg" placeholder="Написать сообщение…" maxlength="240" autocomplete="off"><button type="submit" class="primary ico" aria-label="Отправить">${ic("arrow-up")}</button></form></div></div>`;
 }
 function results() {
+  if (page === "packs" && tab === 0) return packRows();
   if (page === "friends") {
     const list = people().filter(
       (k) => (tab === 1 || user(k).friend) && matches(user(k).name + " " + user(k).tag),
     );
     return (
       list.map((k) => personRow(k, true)).join("") ||
-      emptyBlock(
-        "users-round",
-        filter ? "Нет совпадений" : "Здесь появятся игроки",
-        networkHint(),
-        toxButton(),
-      )
+      emptyBlock("users-round", filter ? "Нет совпадений" : "Здесь появятся игроки", networkHint())
     );
   }
   let list = page === "servers" ? remote() : page === "sessions" ? sessions() : state.worlds;
@@ -268,9 +258,11 @@ function results() {
       matches(
         w.title +
           " " +
-          (w.remote ? user(w.id).name + " " + w.pack + " " + user(w.id).tag : w.mods.join(" ")),
+          (w.remote
+            ? user(w.id).name + " " + w.pack + " " + user(w.id).tag
+            : (w.pack || "") + " " + w.mods.join(" ")),
       ) &&
-      (!tab || (w.remote && user(w.id).friend)),
+      (page === "packs" || !tab || (w.remote && user(w.id).friend)),
   );
   return list.length
     ? listing(list, grid && ["servers", "worlds"].includes(page))
@@ -293,21 +285,24 @@ function section() {
     : page === "friends"
       ? btn("addfriends", ic("user-round-plus", 16) + "Найти друзей", "primary")
       : page === "packs"
-        ? btn("manage:2", "Управление модами", "soft")
-        : page === "servers"
-          ? toxButton()
-          : "";
+        ? btn("addPack", ic("plus", 17) + "Добавить сборку", "primary")
+        : "";
   const top = head(title, action);
   if (page === "alerts") return top + alerts();
   if (page === "messages") return top + conversation();
   const tabs =
-    page === "friends"
-      ? ["Друзья", "Все игроки"]
-      : ["servers", "sessions"].includes(page)
-        ? ["Все", "Друзья"]
-        : [];
+    page === "packs"
+      ? ["Мои сборки", "Моды миров"]
+      : page === "friends"
+        ? ["Друзья", "Все игроки"]
+        : ["servers", "sessions"].includes(page)
+          ? ["Все", "Друзья"]
+          : [];
   return (
     top +
+    (page === "packs"
+      ? `<div class="pack-bar">${link("versions", "folder", "Папка versions", esc(state.versions.path))}${btn("manage:2", ic("puzzle", 15) + "Управление модами", "soft small")}</div>`
+      : "") +
     `<div class="toolbar">${tabs.length ? switcher(tabs, tab) : ""}${search(page === "friends" ? "Найти по нику или метке" : "Поиск по названию или сборке", filter)}${["servers", "worlds"].includes(page) ? ib("layout", grid ? "layout-list" : "layout-grid", "Изменить вид") : ""}</div><div id="results">${results()}</div>`
   );
 }
@@ -388,9 +383,7 @@ const buttons = (html) => `<div class="buttons end">${html}</div>`;
 const link = (op, k, title, sub) =>
   btn(
     op,
-    ic(k, 20) +
-      `<span class="twoline"><b>${title}</b><small>${sub}</small></span>` +
-      ic("chevron-right", 16),
+    ic(k, 20) + `<span class="twoline"><b>${title}</b><small>${sub}</small></span>` + ic("chevron-right", 16),
     "option",
   );
 function network() {
@@ -402,15 +395,13 @@ function network() {
     ) +
       pair("Ник", esc(state.prefs.nick)) +
       pair("Подключение", net()) +
+      pair("Автоподключение при запуске", state.automatic ? "Включено" : "Выключено") +
       pair("Группы с участниками", state.coverage.join(", ") || "Пока нет") +
       (state.error ? `<p class="copy">${esc(state.error)}</p>` : "") +
+      '<p class="copy">Панель запомнит ваш выбор при следующем запуске.</p>' +
       buttons(
         (state.key ? btn("key:" + state.key, "Копировать ключ", "quiet") : "") +
-          btn(
-            "automatic",
-            state.automatic ? "Выключить автоподключение" : "Включить автоподключение",
-            "soft small",
-          ),
+          btn("automatic", state.automatic ? "Отключить Tox" : "Подключить Tox", "soft small"),
       ),
   );
 }
@@ -437,7 +428,7 @@ function profile() {
       `<div class="faces">${Array.from({ length: 8 }, (_, i) => btn("skin:" + i, face(i, 38), "skin " + (i === avatar ? "picked" : ""), "Аватар " + (i + 1))).join("")}</div>` +
       input("Ник", "nickname", state.prefs.nick, 32) +
       input("Имя в приветствии", "display", state.prefs.display, 22) +
-      buttons(btn("network", "Сеть Tox", "quiet") + btn("saveprofile", "Сохранить", "primary")),
+      buttons(btn("saveprofile", "Сохранить", "primary")),
   );
 }
 function find(peopleOnly) {
@@ -464,7 +455,6 @@ function hits(q) {
       "users-round",
       !state.coverage.length ? "Поиск игроков" : q.trim() ? "Ник не найден" : "Поиск по нику",
       networkHint(),
-      toxButton(),
     );
   $(".hit")?.classList.add("selected");
 }
@@ -499,8 +489,7 @@ function worldView(id, part = 0) {
         (state.ready ? btn("invite", ic("user-round-plus", 16) + "Пригласить", "primary") : "")
       : btn("launch:" + id, play + "Запустить", "primary") +
         (id !== state.active ? btn("select:" + id, "Выбрать", "soft") : "");
-  let detail =
-    pair("Версия", "Minecraft Java 1.20.1") + pair("Сборка", remote ? esc(w.pack) : "Forge 47.4.32");
+  let detail = pair("Версия", "Minecraft Java 1.20.1") + pair("Сборка", esc(w.pack || "Forge 47.4.32"));
   if (remote)
     detail +=
       pair("Хост", btn("user:" + id, person(id) + " #" + user(id).tag, "quiet")) +
@@ -556,10 +545,9 @@ function launch(id) {
       link("start:" + id + ":1", "users-round", "Для друзей", "Создать адрес e4mc с белым списком"),
   );
 }
-function wizard(mode, id = state.active) {
+function wizard(mode, id = state.active, packId = "") {
   if (state.busy || state.cloud) return toast(state.busy || "Сначала завершите облачную сессию.");
-  if (state.running && mode !== "clone")
-    return toast("Во время игры доступно создание из активной сессии.");
+  if (state.running && mode !== "clone") return toast("Во время игры доступно создание из активной сессии.");
   source = id;
   const w = world(id);
   cover = mode === "edit" ? w.art : 0;
@@ -571,25 +559,44 @@ function wizard(mode, id = state.active) {
         ? ""
         : mode === "clone"
           ? "Скопируем сохранение, настройки, белый список и моды. Активную сессию потребуется остановить."
-          : "Мир создастся при первом запуске. Настройки, белый список и моды будут взяты из выбранной сборки.",
+          : "Выберите сборку из versions или используйте моды существующего мира. Мир создастся при первом запуске Forge 1.20.1.",
     ) +
       (mode === "edit" ? "" : switcher(["С нуля", "Из сессии"], mode === "clone" ? 1 : 0, "creation")) +
       input(
         "Название сервера",
         "title",
-        mode === "edit" ? w.title : mode === "clone" ? (w.title + " · копия").slice(0, 48) : "",
+        mode === "edit"
+          ? w.title
+          : mode === "clone"
+            ? (w.title + " · копия").slice(0, 48)
+            : (packById(packId)?.title || "").slice(0, 48),
         48,
         'placeholder="Например, Зелёный берег"',
       ) +
       (mode === "edit"
         ? ""
-        : `<label class="caption">${mode === "clone" ? "Сессия на этом ПК" : "Сборка"}<select id="source">${state.worlds
+        : `<label class="caption">${mode === "clone" ? "Сессия на этом ПК" : "Сборка"}<select id="source">${
+            mode === "new" && packs().length
+              ? '<optgroup label="Мои сборки">' +
+                packs()
+                  .map(
+                    (p) =>
+                      `<option value="pack:${p.id}" ${p.id === packId ? "selected" : ""}>${esc(p.title)}</option>`,
+                  )
+                  .join("") +
+                "</optgroup>"
+              : ""
+          }<optgroup label="Мои миры">${state.worlds
             .filter((v) => !state.running || v.id === id)
             .map(
               (v) =>
-                `<option value="${v.id}" ${v.id === id ? "selected" : ""}>${esc(v.title)} · Forge · ${v.mods.length} мод.</option>`,
+                `<option value="${v.id}" ${!packId && v.id === id ? "selected" : ""}>${esc(v.title)} · Forge · ${v.mods.length} мод.</option>`,
             )
-            .join("")}</select></label>`) +
+            .join("")}</optgroup></select></label>`) +
+      (mode === "new"
+        ? '<div id="pack-preview"></div>' +
+          btn("addPack", ic("plus", 15) + "Добавить сборку из versions", "quiet")
+        : "") +
       coverPicker() +
       buttons(
         btn("close", "Отмена", "quiet") +
@@ -597,6 +604,7 @@ function wizard(mode, id = state.active) {
       ),
     true,
   );
+  if (mode === "new") readPack(packId);
 }
 function privacy() {
   if (!state.ready || !state.online)
@@ -609,7 +617,7 @@ function privacy() {
             : btn("launch:" + state.active, play + "Запустить", "primary"),
         ),
     );
-  if (!state.service) return network();
+  if (!state.service || !state.key) return dialog("privacyWait", heading("Видимость сервера", networkHint()));
   const choices = [
     ["invite", "mail", "По приглашению", "Только выбранным друзьям"],
     ["friends", "users-round", "Только друзья", "Всем друзьям в Tox"],
@@ -625,12 +633,10 @@ function privacy() {
     ) +
       (state.available
         ? input("Название", "title", local().title, 48) +
-          input("Сборка", "pack", "Forge 47.4.32", 48) +
+          input("Сборка", "pack", (local().pack || "Forge 47.4.32").slice(0, 48), 48) +
           choices.map(([key, k, t, s]) => link("visibility:" + key, k, t, s)).join("")
         : `<p class="copy">${esc(state.reason)}</p>` + buttons(btn("check", "Проверить адрес", "soft"))) +
-      (state.audience
-        ? link("visibility:hidden", "lock", "Скрыть сервер", "Остановить показ карточки")
-        : ""),
+      (state.audience ? link("visibility:hidden", "lock", "Скрыть сервер", "Остановить показ карточки") : ""),
   );
 }
 function invite(k) {
@@ -665,6 +671,7 @@ function act(action, el) {
       );
     }
     case "close":
+      if ($("#cover-removal")) return cancelCoverRemoval();
       return closeModal();
     case "layout":
       grid = !grid;
@@ -746,8 +753,20 @@ function act(action, el) {
     case "saveworld": {
       const title = $("#title").value.trim();
       if (!title) return toast("Введите название сервера.");
-      return submit(modal === "edit" ? "rename" : "create", {
-        id: $("#source")?.value || source,
+      const selected = $("#source")?.value || source;
+      const pack = selected.startsWith("pack:") ? selected.slice(5) : "";
+      if (pack && packPreview?.id !== pack) return toast("Дождитесь загрузки модов.");
+      if (pack && packPreview.error) return toast(packPreview.error);
+      if (state.busy) return toast(state.busy);
+      return (pack ? send : submit)(modal === "edit" ? "rename" : "create", {
+        id: pack ? "main" : selected,
+        selection: pack
+          ? {
+              id: pack,
+              revision: packPreview.revision,
+              mods: $$("[data-pack-mod]:checked").map((el) => +el.dataset.packMod),
+            }
+          : null,
         title,
         clone: modal === "clone",
         art: cover,
@@ -803,8 +822,7 @@ function act(action, el) {
     }
     case "request": {
       const nick = $("#nickname").value.trim();
-      if (!/^[A-Za-z0-9_]{3,16}$/.test(nick))
-        return toast("Укажите 3–16 латинских букв, цифр или знаков _.");
+      if (!/^[A-Za-z0-9_]{3,16}$/.test(nick)) return toast("Укажите 3–16 латинских букв, цифр или знаков _.");
       submit("join", { id, nick, game: mid });
       return go("alerts");
     }
@@ -844,6 +862,7 @@ document.addEventListener("submit", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if ($("#cover-removal")) return cancelCoverRemoval();
     closeModal();
     document.body.classList.remove("show-nav", "show-friends");
   }
@@ -885,13 +904,19 @@ function receive(data) {
   const redraw = () => {
     document.documentElement.classList.toggle("dark", state.prefs.dark);
     render(routed);
+    if (modal === "new" && $("#source")?.value.startsWith("pack:")) updatePackAction();
     if (modal === "network") network();
+    if (modal === "privacyWait") privacy();
+    if ($("#cover-removal") && !state.custom.includes(cover)) {
+      cancelCoverRemoval();
+      chooseCover(modal === "background" ? world(source)?.art || 0 : 0);
+    }
     if (
-      modal === "versions" &&
+      ["versions", "addPack"].includes(modal) &&
       (prev.versions.revision !== state.versions.revision ||
         prev.versions.launcher !== state.versions.launcher)
     )
-      versionDialog();
+      versionDialog(modal === "addPack");
     if (modal === "world") worldView(sheet, slot);
     if (modal === "settings") settings();
     if (modal === "find" || modal === "people") hits($("#query").value);
@@ -905,5 +930,7 @@ new QWebChannel(qt.webChannelTransport, (channel) => {
   bridge.changed.connect(receive);
   bridge.notice.connect(toast);
   bridge.coverChosen.connect(chooseCover);
+  bridge.packChoices.connect(showChoices);
+  bridge.packReady.connect(showPreview);
   send("init");
 });

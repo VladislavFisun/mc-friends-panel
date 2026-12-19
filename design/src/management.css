@@ -39,7 +39,8 @@
 .hero .change-cover:hover {
   background: #1a221aad;
 }
-#cover-preview .art {
+#cover-preview .art,
+#cover-removal .art {
   height: 140px;
   width: 100%;
   border-radius: 11px;
@@ -52,6 +53,7 @@
   margin: 12px 0;
 }
 .single-cover .art {
+  position: static;
   width: 104px;
   height: 60px;
   border-radius: 9px;
@@ -67,6 +69,97 @@
 #cover-options .swatch.picked {
   outline: 2px solid var(--forest);
   outline-offset: 2px;
+}
+.remove-link,
+.remove-link:hover {
+  color: #ce5844;
+}
+.affected-worlds {
+  max-height: 120px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.dialog:has(#cover-removal) > :not(#cover-removal) {
+  display: none;
+}
+.dialog button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.dialog:has([data-a="saveworld"]) > .buttons:last-child {
+  position: sticky;
+  bottom: -25px;
+  z-index: 1;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  padding: 14px 0 18px;
+  margin-bottom: -18px;
+}
+.pack-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 14px;
+  margin-bottom: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--rail);
+}
+.pack-bar .option {
+  min-width: 0;
+  padding-left: 0;
+}
+.pack-bar .option:hover {
+  color: var(--forest);
+}
+.pack-row {
+  gap: 12px;
+}
+.pack-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 43px;
+  height: 43px;
+  border-radius: 10px;
+  background: var(--active);
+  color: var(--forest);
+}
+.pack-list {
+  max-height: min(32vh, 310px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+.pack-list .setting-row {
+  padding: 9px 13px;
+  font-size: 13px;
+  min-height: 43px;
+  overflow-wrap: anywhere;
+}
+.pack-list .setting-row:last-child {
+  border-bottom: 0;
+}
+.pack-list .setting-row:hover {
+  background: var(--rail);
+}
+.pack-list input {
+  accent-color: var(--forest);
+}
+.pack-list small {
+  flex-shrink: 0;
+}
+.pack-list .grow,
+.dialog .modalhead h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#pack-choices h2 {
+  font-size: 16px;
+}
+#pack-preview .section-title {
+  margin: 10px 0;
 }
 #cover-options .covers .a0 {
   background-size: cover;

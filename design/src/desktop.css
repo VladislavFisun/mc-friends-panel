@@ -49,11 +49,6 @@
   margin: 6px auto 16px;
   max-width: 205px;
 }
-button.connection {
-  width: 100%;
-  border-radius: 0;
-}
-button.connection:hover,
 .option:hover {
   background: var(--rail);
 }

@@ -179,6 +179,26 @@ class SyncTests(unittest.TestCase):
         dep.write_bytes(jar("lib", "2.1"))
         ms.inspect_mods([path, dep], "CLIENT")
 
+    def test_embedded_forge_dependency_must_be_declared_and_compatible(self):
+        path = self.root / "example.jar"
+        nested = "META-INF/jarjar/lib.jar"
+        for declared, version, ok in [(False, "2", False), (True, "1", False), (True, "2", True)]:
+            path.write_bytes(jar(
+                "example", "1",
+                '[[dependencies.example]]\nmodId="lib"\nmandatory=true\nversionRange="[2,3)"',
+            ))
+            with zipfile.ZipFile(path, "a") as archive:
+                archive.writestr(nested, jar("lib", version))
+                if declared:
+                    archive.writestr(
+                        "META-INF/jarjar/metadata.json", json.dumps({"jars": [{"path": nested}]})
+                    )
+            if ok:
+                ms.inspect_mods([path], "SERVER")
+            else:
+                with self.assertRaisesRegex(ValueError, "lib"):
+                    ms.inspect_mods([path], "SERVER")
+
     def test_profile_and_private_source(self):
         props = self.root / ".tlauncher/tlauncher-2.0.properties"
         props.parent.mkdir()

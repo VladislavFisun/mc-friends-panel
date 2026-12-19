@@ -1,6 +1,7 @@
 """Signed F.K.A.E mod lists and transactional updates for a single Forge game directory."""
 
 import hashlib
+import io
 import json
 import msvcrt
 import os
@@ -169,8 +170,37 @@ def metadata(path):
             return ids, [
                 d for group in meta.get("dependencies", {}).values() for d in group if d.get("mandatory")
             ]
-    except (OSError, ValueError, TypeError, KeyError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, zipfile.BadZipFile) as exc:
         raise ValueError(f"{path.name} — не удалось прочитать данные мода Forge.") from exc
+
+
+def bundled_mods(path):
+    """Read declared Forge Jar-in-Jar dependencies without extracting or running them."""
+    identifiers = {}
+    try:
+        with zipfile.ZipFile(path) as z:
+            index = z.getinfo("META-INF/jarjar/metadata.json")
+            if index.file_size > 1024**2:
+                return {}
+            entries = json.loads(z.read(index))["jars"]
+            budget = 32 * 1024**2
+            for entry in entries[:64]:
+                name = entry["path"]
+                if not name.startswith("META-INF/jarjar/") or not name.endswith(".jar"):
+                    continue
+                info = z.getinfo(name)
+                if info.file_size > budget:
+                    continue
+                budget -= info.file_size
+                nested = io.BytesIO(z.read(info))
+                nested.name = name
+                try:
+                    identifiers.update(metadata(nested)[0])
+                except ValueError:
+                    continue  # Some bundled libraries are ordinary Java archives.
+    except (OSError, KeyError, TypeError, AttributeError, ValueError, RuntimeError, zipfile.BadZipFile):
+        pass
+    return identifiers
 
 
 def satisfies(version, spec):
@@ -189,6 +219,7 @@ def satisfies(version, spec):
 
 
 def inspect_mods(required, side, local=()):
+    required = list(required)
     versions = {"forge": FORGE, "minecraft": GAME, "java": "17"}
     deps = []
     for path in required:
@@ -208,12 +239,18 @@ def inspect_mods(required, side, local=()):
             raise ValueError(
                 f"Личный мод {path.name} конфликтует со сборкой ({', '.join(overlap)}). Файл сохранён."
             )
+    bundled = None
     for name, d in deps:
         if d.get("side", "BOTH").upper() not in ("BOTH", side):
             continue
         key = d["modId"]
         spec = d.get("versionRange", "")
-        if key not in versions or not satisfies(versions[key], spec):
+        if key not in versions and bundled is None:
+            bundled = {}
+            for path in required:
+                bundled.update(bundled_mods(path))
+        value = versions[key] if key in versions else bundled.get(key)
+        if value is None or not satisfies(value, spec):
             raise ValueError(f"{name} требует {key} {spec}. Проверьте версию и зависимости.")
     return versions
 

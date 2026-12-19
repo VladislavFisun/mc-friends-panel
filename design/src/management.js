@@ -16,27 +16,164 @@ const toolBtn = (action, name, icon = "", cls = "soft small") =>
   btn("tool:" + action, (icon ? ic(icon, 15) : "") + name, cls);
 const pathButtons = () =>
   `<div class="path-block">${link("versions", "folder", "Папка versions", esc(state.versions.path))}</div>`;
-function versionDialog() {
+function versionDialog(adding = false) {
   dialog(
-    "versions",
+    adding ? "addPack" : "versions",
     heading(
-      "Папка с версиями",
-      "Выберите папку versions или её родительскую папку Minecraft. Панель сохранит путь к установленным версиям игры на этом ПК.",
+      adding ? "Добавить сборку" : "Папка с версиями",
+      "Укажите versions или папку Minecraft. Выберите сборку с папкой mods в списке ниже.",
     ) +
       input("Путь к папке", "versionPath", state.versions.path, 1024) +
       buttons(
         toolBtn("versionsPick", "Обзор…", "folder") +
           toolBtn("versionsSave", "Сохранить", "check", "primary small"),
       ) +
-      link(
-        "tool:launcherPick",
-        "monitor",
-        "TLauncher.exe",
-        esc(state.versions.launcher || "Выбрать файл лаунчера"),
-      ) +
-      buttons(btn("close", "Готово", "quiet") + toolBtn("launcherOpen", "Открыть лаунчер", "play")),
+      '<div id="pack-choices"></div>' +
+      (adding
+        ? ""
+        : link(
+            "tool:launcherPick",
+            "monitor",
+            "TLauncher.exe",
+            esc(state.versions.launcher || "Выбрать файл лаунчера"),
+          ) + buttons(btn("close", "Готово", "quiet") + toolBtn("launcherOpen", "Открыть лаунчер", "play"))),
     true,
   );
+  send("packScan");
+}
+let choices,
+  packRequest = 0,
+  packPreview;
+const packs = () =>
+  Object.entries(state.prefs.packs).map(([id, path]) => ({
+    id,
+    path,
+    title: path.split(/[\\/]/).pop(),
+  }));
+const packById = (id) => packs().find((pack) => pack.id === id);
+function showChoices(data) {
+  const box = $("#pack-choices");
+  if (!box || !["versions", "addPack"].includes(modal)) return;
+  choices = JSON.parse(data);
+  if (choices.path !== state.versions.path) return;
+  box.innerHTML =
+    `<div class="section-title"><h2 class="grow">Сборки в versions</h2>${ib("packScan", "refresh-cw", "Обновить список")}</div>` +
+    (choices.choices.length
+      ? '<div class="pack-list">' +
+        choices.choices
+          .map(
+            ({ name, added }, i) =>
+              `<div class="setting-row">${ic("layers", 17)}<span class="grow">${esc(name)}</span>${
+                added
+                  ? btn("packInfo:" + added, "В сборках", "quiet")
+                  : btn("packAdd:" + i, "Добавить сборку", "soft small")
+              }</div>`,
+          )
+          .join("") +
+        "</div>"
+      : '<p class="copy">Профили не найдены. Проверьте путь и наличие папки versions → Название сборки → mods.</p>');
+}
+function packRows() {
+  const list = packs().filter((p) => matches(p.title + " " + p.path));
+  if (!list.length)
+    return filter
+      ? empty("Совпадений нет")
+      : emptyBlock(
+          "layers",
+          "Добавьте первую сборку",
+          "Нажмите «Добавить сборку» и выберите профиль из папки versions.",
+        );
+  return list
+    .map(
+      (p) =>
+        `<div class="session entry pack-row">${btn(
+          "packInfo:" + p.id,
+          `<span class="pack-icon">${ic("layers", 20)}</span><span class="twoline"><b>${esc(p.title)}</b><small>${esc(p.path)}</small></span>`,
+          "session-main",
+          "Состав · " + p.path,
+        )}
+      ${btn("packNew:" + p.id, "Создать сервер", "soft small")}
+      ${btn("packRemove:" + p.id, ic("trash-2", 16) + "Удалить", "quiet remove-link", "Удалить сборку")}</div>`,
+    )
+    .join("");
+}
+function removePack(id) {
+  const pack = packById(id);
+  dialog(
+    "removePack",
+    heading(
+      "Удалить сборку «" + esc(pack.title) + "»?",
+      "Сборка исчезнет из списка. Папка в versions, моды и созданные серверы сохранятся.",
+    ) +
+      `<p class="copy">${esc(pack.path)}</p>` +
+      buttons(btn("close", "Отмена", "quiet") + btn("packConfirm:" + id, "Удалить сборку", "danger")),
+  );
+}
+function packInfo(id) {
+  const pack = packById(id);
+  dialog(
+    "packInfo",
+    heading(esc(pack.title), esc(pack.path)) +
+      '<div id="pack-preview"></div>' +
+      buttons(
+        btn("packRemove:" + id, "Удалить сборку", "quiet remove-link") +
+          btn("packProfile:" + id, "Мой профиль", "soft small", "Выбрать в разделе «Мой профиль»") +
+          btn("packNew:" + id, "Создать сервер", "primary small"),
+      ),
+    true,
+  );
+  readPack(id);
+}
+function readPack(id) {
+  packPreview = null;
+  $("#pack-preview").innerHTML = id ? '<p class="copy">Читаем список модов…</p>' : "";
+  updatePackAction();
+  if (id) send("packPreview", { id, request: ++packRequest });
+}
+function updatePackAction() {
+  const action = $("#overlay [data-a=saveworld], #overlay [data-a^=packNew]");
+  if (!action) return;
+  const fromPack = modal === "packInfo" || $("#source")?.value.startsWith("pack:");
+  action.disabled = !!(state.busy || (fromPack && (!packPreview || packPreview.error)));
+  action.textContent = state.busy || "Создать сервер";
+}
+function showPreview(data) {
+  const result = JSON.parse(data);
+  const box = $("#pack-preview"),
+    picking = modal === "new";
+  if (!box || result.request !== packRequest || (!picking && modal !== "packInfo")) return;
+  if (picking && $("#source").value !== "pack:" + result.id) return;
+  packPreview = result;
+  updatePackAction();
+  const selectable = picking && !result.error;
+  const rows = result.mods
+    .map(
+      (mod, i) =>
+        `<label class="setting-row">${
+          selectable
+            ? `<input type="checkbox" data-pack-mod="${i}" ${mod.locked ? "disabled" : mod.hint ? "" : "checked"}>`
+            : ic("package", 15)
+        }<span class="grow">${esc(mod.name)}</span>${mod.hint ? `<small>${esc(mod.hint)}</small>` : ""}</label>`,
+    )
+    .join("");
+  box.innerHTML =
+    (result.error ? `<p class="copy remove-link">${esc(result.error)}</p>` : "") +
+    (selectable
+      ? '<p class="copy">На новый сервер скопируем только отмеченные JAR. Проверьте зависимости и снимите отметки с клиентских модов. Настройки клиента останутся в папке игры.</p>'
+      : "") +
+    (rows
+      ? `<div class="section-title"><b class="grow" id="mod-count">${plural(result.mods.length, "мод", "мода", "модов")}</b>${selectable ? btn("allMods", "Все", "quiet") + btn("noMods", "Снять все", "quiet") : ""}</div><div class="pack-list">${rows}</div>`
+      : result.error
+        ? ""
+        : '<p class="copy">В mods пока нет файлов JAR.</p>');
+  if (selectable) updateModCount();
+}
+function updateModCount() {
+  const count = $("#mod-count");
+  if (count)
+    count.textContent = $$("[data-pack-mod]:checked").length
+      ? "На сервере · " + $$("[data-pack-mod]:checked").length + " из " + packPreview.mods.length
+      : "Без модов сборки · только e4mc";
 }
 function coverGallery(preview = false) {
   if (!state.custom.length)
@@ -58,8 +195,38 @@ function desktopArt(w, c) {
 function coverPicker(preview = false) {
   return (
     `<div id="cover-options">${coverGallery(preview)}</div>` +
-    buttons(btn("coverPick", ic("upload", 16) + "Своя картинка", "soft small"))
+    buttons(
+      '<span id="remove-cover">' +
+        removeCoverButton() +
+        "</span>" +
+        btn("coverPick", ic("upload", 16) + "Своя картинка", "soft small"),
+    )
   );
+}
+function removeCoverButton() {
+  return state.custom.includes(cover)
+    ? btn("coverRemove", ic("trash-2", 15) + "Удалить картинку", "quiet remove-link")
+    : "";
+}
+function confirmCoverRemoval() {
+  if (!state.custom.includes(cover)) return;
+  const affected = state.worlds.filter((w) => w.art === cover).map((w) => esc(w.title));
+  if (!state.cloud && state.prefs.cloudArt === cover) affected.push("Общий мир");
+  const prompt = document.createElement("section");
+  prompt.id = "cover-removal";
+  prompt.innerHTML =
+    heading("Удалить картинку?", "Исходный файл останется на компьютере.") +
+    desktopArt({ art: cover }, "preview") +
+    (affected.length
+      ? `<p class="copy">Стандартный фон вернётся в следующие миры</p><div class="affected-worlds">${affected.map((title) => `<div>${title}</div>`).join("")}</div>`
+      : "") +
+    buttons(btn("coverCancel", "Отмена", "quiet") + btn("coverConfirm", "Удалить картинку", "danger"));
+  $("#overlay .dialog").append(prompt);
+  prompt.querySelector("[data-a=coverCancel]").focus();
+}
+function cancelCoverRemoval() {
+  $("#cover-removal")?.remove();
+  $("#remove-cover button")?.focus();
 }
 function background(id) {
   source = id;
@@ -76,8 +243,11 @@ function background(id) {
 function chooseCover(id) {
   if (!["edit", "clone", "new", "background"].includes(modal)) return;
   cover = typeof id === "string" && id.length > 1 ? id : +id;
-  $("#cover-options").innerHTML = coverGallery();
-  if ($("#cover-preview")) $("#cover-preview").innerHTML = desktopArt({ art: cover }, "preview");
+  $("#cover-options").innerHTML = coverGallery(modal === "background");
+  $("#remove-cover").innerHTML = removeCoverButton();
+  if ($("#cover-preview")) {
+    $("#cover-preview").innerHTML = desktopArt({ art: cover }, "preview");
+  }
 }
 function managePage() {
   const m = state.tools;
@@ -171,7 +341,7 @@ ${m.server.length || m.locked ? "" : note("Здесь появятся доба�
       pathButtons() +
       `<div class="section-title"><div class="grow"><h2>Профиль Forge</h2><small>${esc(m.profile)}</small></div>${toolBtn("choose", "Выбрать папку", "folder")}</div>` +
       (m.profiles.length
-        ? `<div class="command-form"><select id="forge-profile" class="text-field">${m.profiles.map((v, i) => `<option value="${i}" ${m.profile.endsWith("\\" + v) || m.profile.endsWith("/" + v) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>${toolBtn("profile", "Использовать")}</div>`
+        ? `<div class="command-form"><select id="forge-profile" class="text-field">${m.profiles.map((v, i) => `<option value="${i}" ${m.profile.endsWith("\\" + v) || m.profile.endsWith("/" + v) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>${toolBtn("profile", "Использовать")}${btn("addProfile", "Добавить сборку", "soft small")}</div>`
         : note("В выбранной папке versions не найдены профили с папкой mods.")) +
       `<div class="action-row">${toolBtn("personal", "Личный мод", "plus")}${toolBtn("openLocal", "Папка mods", "folder")}${toolBtn("sync", "Обновить общие моды", "refresh-cw")}</div>` +
       m.local
@@ -201,8 +371,7 @@ function cloudPage(m) {
   const take = state.cloud
     ? btn("stop", "Остановить и передать", "primary small")
     : m.mine
-      ? (m.saved ? toolBtn("retry", "Повторить отправку") : "") +
-        toolBtn("cancel", "Освободить без отправки")
+      ? (m.saved ? toolBtn("retry", "Повторить отправку") : "") + toolBtn("cancel", "Освободить без отправки")
       : toolBtn("take", esc(m.take), "play", "primary small");
   return (
     `<div class="section-title"><h2 class="grow">Общий мир</h2>${toolBtn("refresh", "Статус", "refresh-cw")}${toolBtn("copy", "Адрес", "copy")}</div>` +
@@ -288,16 +457,51 @@ function adminAction(op, id) {
       return tool(op, m.rows[+id].name);
     case "versions":
       return versionDialog();
+    case "addPack":
+      return versionDialog(true);
+    case "packScan":
+      return send("packScan");
+    case "packAdd":
+      if ($("#versionPath").value !== choices.path) return toast("Сначала сохраните новый путь.");
+      return send("packAdd", { path: choices.path, name: choices.choices[+id].name });
+    case "addProfile":
+      return send("packAdd", { path: state.versions.path, name: m.profiles[+$("#forge-profile").value] });
+    case "packNew":
+      return wizard("new", state.active, id);
+    case "packInfo":
+      return packInfo(id);
+    case "packProfile":
+      return send("packProfile", { id });
+    case "packRemove":
+      return removePack(id);
+    case "packConfirm":
+      closeModal();
+      return send("packRemove", { id });
+    case "allMods":
+    case "noMods":
+      for (const el of $$("[data-pack-mod]:enabled")) el.checked = op === "allMods";
+      return updateModCount();
     case "background":
       return background(id || state.active);
     case "coverPick":
       return send("coverPick");
+    case "coverRemove":
+      return confirmCoverRemoval();
+    case "coverCancel":
+      return cancelCoverRemoval();
+    case "coverConfirm":
+      return send("coverRemove", { art: cover });
     case "coverSave":
       closeModal();
       return send("coverSave", { id: source, art: cover });
   }
 }
 document.addEventListener("change", (e) => {
+  if (e.target.id === "source" && modal === "new") {
+    const value = e.target.value;
+    readPack(value.startsWith("pack:") ? value.slice(5) : "");
+  }
+  if (e.target.matches("[data-pack-mod]")) updateModCount();
   if (e.target.matches("[data-jar]"))
     tool("choice", state.tools.server[+e.target.dataset.jar].name, { checked: e.target.checked });
   if (e.target.id === "help-section") {

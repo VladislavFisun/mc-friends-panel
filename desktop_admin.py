@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog
 
+import desktop_packs
 import files
 import tl_profile
 from tox_social import NICK, check, clean
@@ -52,15 +53,7 @@ class Management:
         c.update()
 
     def profiles(self):
-        folder = Path(self.versions()["path"])
-        return sorted(
-            d.name
-            for d in folder.glob("*")
-            if d.is_dir()
-            and not d.is_symlink()
-            and not d.is_junction()
-            and (d / "mods").is_dir()
-        )
+        return desktop_packs.profiles(self.versions()["path"])
 
     def snapshot(self):
         if self.index is None:

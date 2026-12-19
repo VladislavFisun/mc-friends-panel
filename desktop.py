@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 from functools import partial
+from pathlib import Path
 
 from PySide6.QtCore import QFile, QIODevice, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtWebChannel import QWebChannel
@@ -14,6 +15,7 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+import desktop_packs
 import files
 from desktop_admin import Management
 from desktop_state import Library, connect_drive, drive_configured
@@ -74,6 +76,8 @@ class Desktop(QObject):
     notice = Signal(str)
     finished = Signal(str, object)
     coverChosen = Signal(str)
+    packChoices = Signal(str)
+    packReady = Signal(str)
 
     def __init__(self, panel, library=None, *, auto_network=True):
         super().__init__(panel)
@@ -267,6 +271,9 @@ class Desktop(QObject):
             except (
                 OSError,
                 ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
                 RuntimeError,
                 subprocess.SubprocessError,
             ) as exc:
@@ -274,6 +281,18 @@ class Desktop(QObject):
             self.finished.emit(op, result)
 
         threading.Thread(target=run, daemon=True).start()
+
+    def preview_pack(self, key, request):
+        profile = self.library.pack(key)
+
+        def read():
+            try:
+                details = desktop_packs.preview(profile)
+            except (OSError, ValueError, RuntimeError) as exc:
+                details = {"error": str(exc), "mods": []}
+            self.packReady.emit(json.dumps(dict(id=key, request=request, **details)))
+
+        threading.Thread(target=read, daemon=True).start()
 
     def done(self, op, result):
         self.p.busy = ""
@@ -283,6 +302,11 @@ class Desktop(QObject):
         elif op == "create":
             self.library.refresh()
             self.select(result)
+            if self.library.worlds[result].get("pack"):
+                self.tools.index = None
+                self.p.stack.setCurrentIndex(0)
+                self.section = "home"
+                self.route += 1
             self.notice.emit("Сервер создан. Для запуска выберите режим игры.")
         else:
             self.drive = drive_configured()
@@ -328,6 +352,38 @@ class Desktop(QObject):
             self.p.stack.setCurrentIndex(0)
         elif op == "tool":
             self.tools.perform(data)
+        elif op == "packScan":
+            folder = Path(self.tools.versions()["path"])
+            choices = [
+                dict(name=name, added=lib.pack_id(folder / name))
+                for name in self.tools.profiles()
+            ]
+            self.packChoices.emit(json.dumps(dict(path=str(folder), choices=choices)))
+        elif op == "packAdd":
+            folder = self.tools.versions()["path"]
+            check(
+                data["path"] == folder,
+                "Папка versions изменилась. Выберите сборку заново.",
+            )
+            lib.add_pack(folder, data["name"])
+            self.tools.index = None
+            self.p.stack.setCurrentIndex(0)
+            self.section = "packs"
+            self.route += 1
+            p.feedback("Сборка добавлена.")
+        elif op == "packRemove":
+            check(not p.busy, "Дождитесь завершения операции.")
+            lib.remove_pack(key)
+            p.feedback("Сборка удалена из панели. Файлы игры сохранены.")
+        elif op == "packPreview":
+            self.preview_pack(key, data["request"])
+        elif op == "packProfile":
+            check(not p.busy, p.busy)
+            profile = lib.pack(key)
+            desktop_packs.jars(profile)
+            p.manager.set_profile(profile)
+            p.manager.tabs.setCurrentIndex(1)
+            self.manage(2)
         elif op == "theme":
             lib.save(dark=bool(data["dark"]))
         elif op == "profile":
@@ -364,6 +420,10 @@ class Desktop(QObject):
                 name = lib.add_cover(path)
                 self.sync()
                 self.coverChosen.emit(name)
+        elif op == "coverRemove":
+            check(not p.busy, "Дождитесь завершения операции.")
+            lib.remove_cover(data["art"])
+            p.feedback("Картинка удалена из панели.")
         elif op == "coverSave":
             if key == "cloud":
                 check(p.in_cloud and lib.valid_art(data["art"]))
@@ -387,7 +447,9 @@ class Desktop(QObject):
                 bool(data["clone"]),
             )
             check(lib.valid_art(art), "Выберите обложку из галереи.")
-            task = partial(lib.create, key, title, art, clone)
+            selection = data.get("selection")
+            check(not clone or selection is None, "Изменить сборку копии нельзя.")
+            task = partial(lib.create, key, title, art, clone, selection)
             if p.running:
                 check(
                     clone and key == self.active and p.ready,
