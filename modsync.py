@@ -280,6 +280,8 @@ def rollback(data, folder):
 
 def sync_profile(profile, pack, key, fetch=download, running=minecraft_open):
     profile = plain(Path(profile))
+    if (profile / "server.properties").exists() or (profile / "eula.txt").exists():
+        raise ValueError("Это папка сервера. Выберите отдельный клиентский профиль Forge 1.20.1.")
     folder = plain(profile / "mods")
     data = plain(profile / ".fkae")
     if not folder.is_dir():
@@ -338,7 +340,7 @@ def sync_profile(profile, pack, key, fetch=download, running=minecraft_open):
                     if p.name not in target and p.name not in remove
                 ],
             )
-            if not add and not remove and old.get("hash") == identity:
+            if not add and not remove and old.get("hash") == identity and managed == owned:
                 return 0, 0
             if running():
                 raise RuntimeError("Обновление отложено до выхода из Minecraft.")

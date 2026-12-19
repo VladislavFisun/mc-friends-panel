@@ -63,6 +63,12 @@ def entry(path):
         raise
     if ms.GAME not in version["game_versions"] or "forge" not in version["loaders"]:
         raise ValueError(f"{path.name} не отмечен для Forge {ms.GAME} на Modrinth.")
+    with ms.request("https://api.modrinth.com/v2/project/" + version["project_id"]) as response:
+        project = json.load(response)
+    if project.get("server_side") == "unsupported":
+        raise ValueError(f"{path.name} — клиентский мод. Установите его через «Мой профиль».")
+    if project.get("client_side") == "unsupported":
+        raise ValueError(f"{path.name} нужен только серверу. Снимите отметку с этого файла.")
     found = next((x for x in version["files"] if x["hashes"]["sha512"] == digest), None)
     if not found or found["size"] != path.stat().st_size:
         raise ValueError(f"Файл {path.name} не совпадает с версией на Modrinth.")
@@ -170,3 +176,20 @@ def sync_self(folder):
     channel = load(CHANNEL)
     pack = ms.read_channel(channel, CURRENT)
     return pack, ms.sync_profile(folder, pack, channel["key"])
+
+
+def matching_release():
+    """Include a release in local world backups only when every required mod matches."""
+    if not CURRENT.exists() or not CHANNEL.exists():
+        return None
+    try:
+        envelope = load(CURRENT)
+        obj = ms.verify(envelope, load(CHANNEL)["key"])
+        private = set(load(PROFILE).get("private", []))
+        hashes = sorted(ms.sha(path) for path in files.common_jars() if path.name not in private)
+        if hashes == sorted(item["sha512"] for item in obj["mods"]):
+            return envelope
+    except (OSError, ValueError, KeyError, TypeError):
+        # A missing or unreadable local manifest must not prevent a world backup.
+        return None
+    return None

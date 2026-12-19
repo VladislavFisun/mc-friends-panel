@@ -91,6 +91,12 @@ def backup():
                                      'server.properties','ops.json','whitelist.json','banned-ips.json',
                                      'banned-players.json','user_jvm_args.txt') and f.name != 'session.lock':
                     z.write(f, rel)
+            if SERVER == ROOT / 'server' and (ROOT / 'cloud-local/packs/fkae.json').is_file():
+                from publish_mods import matching_release
+
+                release = matching_release()
+                if release:
+                    z.writestr('fkae.json', json.dumps(release, ensure_ascii=False).encode('utf8'))
         temp.rename(target)
     finally:
         temp.unlink(missing_ok=True)

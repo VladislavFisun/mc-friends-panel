@@ -250,6 +250,12 @@ class Friend:
 
 
 if __name__ == "__main__":
+    if "--check-channel" in sys.argv:
+        try:
+            ms.read_channel(CHANNEL)
+        except Exception:
+            sys.exit(1)
+        sys.exit(0)
     root = tk.Tk()
     if "--check-window" in sys.argv:
         root.withdraw()

@@ -206,22 +206,33 @@ class SyncTests(unittest.TestCase):
             if cmd == "lsjson":
                 return json.dumps([{"ID": "drive123456789"}] if drive else [])
 
-        home = base / "packs"
+        home = base / "cloud-local/packs"
         with (
             patch.multiple(
                 pub,
                 HOME=home,
                 CHANNEL=home / "channel.json",
                 CURRENT=home / "fkae.json",
+                PROFILE=home / "preferences.json",
                 SECRET=base / "owner.key",
                 remote=fake,
                 entry=lambda p: manifest,
             ),
             patch.object(pub.files, "ROOT", base),
+            patch.object(pub.files, "SERVER", mods.parent),
+            patch.object(pub.files, "MODS", mods),
+            patch.object(pub.files, "BACKUPS", base / "backups"),
             patch.object(pub.sync, "DATA", home),
         ):
             self.assertEqual(pub.publish([f])["version"], 1)
             self.assertEqual(pub.publish([f])["version"], 1)
+            (mods.parent / "world").mkdir()
+            (mods.parent / "world/level.dat").write_bytes(b"test")
+            with zipfile.ZipFile(pub.files.backup()) as archive:
+                self.assertEqual(json.loads(archive.read("fkae.json"))["pack"]["version"], 1)
             self.assertEqual(pub.publish([])["version"], 2)
+            self.assertIsNone(pub.matching_release())
+            pub.preferences(private=[f.name])
+            self.assertEqual(pub.matching_release()["pack"]["version"], 2)
             self.assertNotIn((base / "owner.key").read_bytes().hex(), drive["data"])
             self.assertNotIn(str(self.root), drive["data"])
