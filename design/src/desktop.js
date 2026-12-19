@@ -46,7 +46,13 @@ const people = () =>
   );
 const friends = () => people().filter((k) => user(k).friend);
 const net = () =>
-  state.network || state.coverage.length ? "В сети" : state.service ? "Подключение…" : "Не в сети";
+  state.network || state.coverage.length
+    ? "В сети"
+    : state.retrying
+      ? "Повторяем подключение…"
+      : state.automatic
+        ? "Подключение…"
+        : "Отключено";
 const live = () =>
   state.stopping
     ? "Сохранение…"
@@ -67,7 +73,7 @@ const remote = () =>
     pack: c.pack,
     online: c.online,
     max: c.limit,
-    art: 1 + (parseInt(id.slice(0, 4), 16) % 6),
+    art: 0,
   }));
 const all = () => [...state.worlds, ...remote()];
 const world = (id) => all().find((w) => w.id === id);
@@ -104,22 +110,19 @@ const requests = () => state.events.filter((e) => e.kind !== "chat" && e.kind !=
 const pending = () => requests().filter((e) => e.state === "pending" && !e.sent);
 const emptyBlock = (icon, title, sub, action = "") =>
   `<div class="blank entry">${ic(icon, 22)}<div class="grow"><b>${title}</b><small>${sub}</small></div>${action}</div>`;
-const toxButton = () =>
-  btn("network", ic("signal", 16) + (state.service ? "Сеть Tox" : "Подключить Tox"), "soft small");
+const toxButton = () => btn("network", ic("signal", 16) + "Сеть Tox", "soft small");
+const networkHint = () =>
+  state.error
+    ? esc(state.error)
+    : !state.automatic && !state.service
+      ? "Автоподключение выключено в настройках."
+      : state.retrying
+        ? "Пробуем восстановить соединение автоматически."
+        : !state.coverage.length
+          ? "Ищем участников Tox. Список обновится автоматически."
+          : "Доступны участники общих групп и недавние встречи.";
 const connectBlock = () =>
-  emptyBlock(
-    "globe",
-    state.service
-      ? state.coverage.length
-        ? "Пока нет открытых игр"
-        : "Ищем участников Tox"
-      : "Откройте каталог серверов",
-    state.service
-      ? esc(state.error) || "Здесь появятся игры доступных участников сети."
-      : "Находите новые миры и знакомьтесь с игроками по нику.",
-    toxButton(),
-  );
-
+  emptyBlock("globe", state.coverage.length ? "Пока нет открытых игр" : net(), networkHint(), toxButton());
 function rail() {
   const counters = {
     sessions: sessions().length,
@@ -138,8 +141,8 @@ function rail() {
     `<div class="brand">${btn("page:home", logo + "<b>F.K.A.E</b>", "wordmark", "На главную")}${ib("nav", "panel-left", "Свернуть меню")}</div>
 ${btn("find", ic("search", 17) + "<span>Поиск</span><kbd>Ctrl K</kbd>", "nav find", "Быстрый поиск")}
 <nav><div class="nav-group">${groups.slice(0, 5).map(nav).join("")}</div><div class="rail-title">Общение</div>${groups.slice(5).map(nav).join("")}
-${f.length ? '<div class="rail-title">Избранное</div>' + f.map((w) => btn("world:" + w.id, art(w, "mini") + `<span>${esc(w.title)}</span>`, "nav fav", w.title)).join("") : ""}</nav>
-<div class="foot">${btn("manage:0", ic("sliders-horizontal") + "<span>Управление</span>", "nav", "Управление сервером")}${btn("settings", ic("settings") + "<span>Настройки</span>", "nav", "Настройки")}${btn("profile", face(state.prefs.avatar, 33, state.network ? "online" : "offline") + `<span class="twoline"><b>${esc(state.prefs.nick || "Мой профиль")}</b><small>${net()}</small></span>` + ic("chevrons-up-down", 16), "me", "Мой профиль")}</div>`;
+${f.length ? '<div class="rail-title">Избранное</div>' + f.map((w) => btn("world:" + w.id, desktopArt(w, "mini") + `<span>${esc(w.title)}</span>`, "nav fav", w.title)).join("") : ""}</nav>
+<div class="foot">${btn("manage:0", ic("sliders-horizontal") + "<span>Управление</span>", "nav " + (page === "manage" ? "active" : ""), "Управление сервером")}${btn("settings", ic("settings") + "<span>Настройки</span>", "nav", "Настройки")}${btn("profile", face(state.prefs.avatar, 33, state.network ? "online" : "offline") + `<span class="twoline"><b>${esc(state.prefs.nick || "Мой профиль")}</b><small>${net()}</small></span>` + ic("chevrons-up-down", 16), "me", "Мой профиль")}</div>`;
 }
 function personRow(k, big = false) {
   const u = user(k),
@@ -169,13 +172,13 @@ function sidebar() {
     `<div class="rail-title">${title} · ${keys.length}</div>${keys.map((k) => personRow(k)).join("")}`;
   $("#friends").innerHTML =
     `<div class="friendTop"><h2>Друзья</h2>${count(f.length)}<span class="grow"></span>${ib("addfriends", "user-round-plus", "Поиск друзей")}${ib("pals", "panel-right-close", "Свернуть друзей")}</div><div class="f-scroll">${invites().slice(0, 2).map(invitation).join("")}
-${f.length ? list("В сети", on) + list("Не в сети", off) : `<div class="buddy"><span class="stack">${face(1, 38)}${face(4, 38)}${face(2, 38)}</span><b>Играйте вместе</b><p>${state.service ? "Найдите друзей по нику и пригласите их в свой мир." : "Подключите Tox, чтобы увидеть друзей и приглашения."}</p>${btn(state.service ? "addfriends" : "network", ic("user-round-plus", 15) + (state.service ? "Найти друзей" : "Подключиться"), "soft small")}</div>`}</div>
+${f.length ? list("В сети", on) + list("Не в сети", off) : `<div class="buddy"><span class="stack">${face(1, 38)}${face(4, 38)}${face(2, 38)}</span><b>Играйте вместе</b><p>${state.coverage.length ? "Найдите друзей по нику и пригласите их в свой мир." : networkHint()}</p>${btn("addfriends", ic("user-round-plus", 15) + "Найти друзей", "soft small")}</div>`}</div>
 ${btn("network", `<i class="live ${state.network ? "" : "muted-dot"}"></i>Tox · ${net()}<span class="grow"></span>${ic("signal", 16)}`, "connection")}`;
 }
 const row = (w) =>
-  `<div class="session entry">${btn("world:" + w.id, art(w, "thumb") + `<span class="twoline"><b>${esc(w.title)}</b><small>${summary(w)}${w.remote ? " · " + person(w.id) : ""}</small></span>`, "session-main")}<span class="ping">${active(w) ? '<i class="live"></i>' : ic("hard-drive", 16)}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span>${btn("world:" + w.id, "Открыть", "soft small")}</div>`;
+  `<div class="session entry">${btn("world:" + w.id, desktopArt(w, "thumb") + `<span class="twoline"><b>${esc(w.title)}</b><small>${summary(w)}${w.remote ? " · " + person(w.id) : ""}</small></span>`, "session-main")}<span class="ping">${active(w) ? '<i class="live"></i>' : ic("hard-drive", 16)}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span>${btn("world:" + w.id, "Открыть", "soft small")}</div>`;
 const card = (w) =>
-  `<article class="card entry">${btn("world:" + w.id, art(w, "cover") + `<span class="people-count">${active(w) ? '<i class="live"></i>' : ""}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span><span class="card-title">${esc(w.title)}</span><small>${summary(w)}</small>`, "cardbody")}${star(w, "star")}</article>`;
+  `<article class="card entry">${btn("world:" + w.id, desktopArt(w, "cover") + `<span class="people-count">${active(w) ? '<i class="live"></i>' : ""}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span><span class="card-title">${esc(w.title)}</span><small>${summary(w)}</small>`, "cardbody")}${star(w, "star")}</article>`;
 const listing = (list, cards = false) =>
   `<div class="${cards ? "cards" : "entries"}">${list.map(cards ? card : row).join("")}</div>`;
 function dashboard() {
@@ -186,10 +189,10 @@ function dashboard() {
       `Привет${state.prefs.display || state.prefs.nick ? ", " + esc(state.prefs.display || state.prefs.nick) : ""}! ${sun}`,
       createBtn(),
     ) +
-    `<section class="hero entry">${art(w, "backdrop")}<div class="haze"></div>
+    `<section class="hero entry">${desktopArt(w, "backdrop")}<div class="haze"></div>
 <div class="motes" aria-hidden="true">${Array.from({ length: 13 }, (_, i) => `<i style="--i:${i};left:${38 + ((i * 19) % 61)}%;top:${96 - ((i * 11) % 38)}%"></i>`).join("")}</div>
 <div class="hero-content"><span class="game-tip">${running ? '<i class="live"></i>' : ic("history", 16)}${live()}${state.ready ? " · " + vis[state.audience || "hidden"] : ""}</span>
-<h2>${esc(w.title)}</h2><p>${summary(w)}</p><div class="act">${btn((running ? "world:" : "launch:") + w.id, (running ? ic("sliders-horizontal", 16) : play) + (running ? "Управлять" : w.saved ? "Продолжить" : "Запустить"), "white")}${ib("invite", "user-round-plus", "Пригласить друга", "glass", 18)}${ib("world:" + w.id, "ellipsis", "О мире", "glass", 18)}</div></div>${star(w, "glass hero-star")}</section>
+<h2>${esc(w.title)}</h2><p>${summary(w)}</p><div class="act">${btn((running ? "world:" : "launch:") + w.id, (running ? ic("sliders-horizontal", 16) : play) + (running ? "Управлять" : w.saved ? "Продолжить" : "Запустить"), "white")}${ib("invite", "user-round-plus", "Пригласить друга", "glass", 18)}${ib("world:" + w.id, "ellipsis", "О мире", "glass", 18)}</div></div>${btn("background:" + w.id, ic("pencil", 14) + "Сменить фон", "glass change-cover")}${star(w, "glass hero-star")}</section>
 <div class="home-library">${state.busy ? emptyBlock("loader-circle", esc(state.busy), "Дождитесь завершения операции.") : ""}
 ${sessions().length ? subtitle("Активные сессии", count(sessions().length), "page:sessions", "Все сессии") + listing(sessions().slice(0, 3)) : subtitle("Мои миры", count(state.worlds.length), "page:worlds", "Все миры") + listing(state.worlds.slice(0, 3))}
 ${subtitle("Открытые серверы", "", "page:servers", "Все серверы")}${remote().length ? listing(remote().slice(0, 3), true) : connectBlock()}</div>`
@@ -254,9 +257,7 @@ function results() {
       emptyBlock(
         "users-round",
         filter ? "Нет совпадений" : "Здесь появятся игроки",
-        state.service
-          ? "Поиск охватывает доступных участников Tox и недавние встречи."
-          : "Для поиска по нику подключитесь к Tox.",
+        networkHint(),
         toxButton(),
       )
     );
@@ -285,6 +286,7 @@ function results() {
           );
 }
 function section() {
+  if (page === "manage") return managePage();
   const title = groups.find((g) => g[0] === page)[2];
   const action = ["worlds", "sessions"].includes(page)
     ? createBtn()
@@ -320,12 +322,36 @@ function render(animate = false) {
     friendScroll = $(".f-scroll")?.scrollTop || 0;
   rail();
   sidebar();
+  const previousLog = $("#server-log"),
+    logPos =
+      previousLog && previousLog.scrollHeight - previousLog.clientHeight - previousLog.scrollTop > 20
+        ? previousLog.scrollTop
+        : null;
+  const keep = page === "manage" && !animate;
+  const inputs = keep
+    ? $$("#page input[id], #page select[id]").map((el) => [
+        el.id,
+        el.type === "checkbox" ? el.checked : el.value,
+      ])
+    : [];
   $("#page").innerHTML = page === "home" ? dashboard() : section();
+  if (keep)
+    for (const [id, val] of inputs) {
+      const field = $("#" + id);
+      if (!field || field.disabled) continue;
+      if (field.type === "checkbox") field.checked = val;
+      else if (field.tagName !== "SELECT" || [...field.options].some((o) => o.value === val))
+        field.value = val;
+    }
+  if ($("#server-log")) $("#server-log").scrollTop = logPos ?? $("#server-log").scrollHeight;
   $("#stage").scrollTop = animate ? 0 : scroll;
   $("#rail nav").scrollTop = navScroll;
   $(".f-scroll").scrollTop = friendScroll;
   if (animate) animatePage();
-  if (["msg", "filter"].includes(focusId) && $("#" + focusId)) {
+  if (
+    ["msg", "filter", "player-name", "host-name", "server-command", "help-search"].includes(focusId) &&
+    $("#" + focusId)
+  ) {
     const el = $("#" + focusId);
     el.value = draft;
     el.focus({ preventScroll: true });
@@ -338,6 +364,7 @@ function render(animate = false) {
   }
 }
 function go(next) {
+  if (page === "manage" && next !== "manage") send("leave");
   const pos = $(".nav.active")?.getBoundingClientRect();
   closeModal();
   document.body.classList.remove("show-nav", "show-friends");
@@ -373,13 +400,17 @@ function network() {
       "Сеть Tox",
       "Участники общих групп увидят ваш ник. Прямое соединение может раскрыть IP. Сервер публикуется отдельно.",
     ) +
-      input("Ник в Tox", "nickname", state.prefs.nick, 32, state.service ? "readonly" : "") +
+      pair("Ник", esc(state.prefs.nick)) +
       pair("Подключение", net()) +
       pair("Группы с участниками", state.coverage.join(", ") || "Пока нет") +
       (state.error ? `<p class="copy">${esc(state.error)}</p>` : "") +
       buttons(
         (state.key ? btn("key:" + state.key, "Копировать ключ", "quiet") : "") +
-          btn("connect", state.service ? "Отключиться" : "Подключиться", "primary"),
+          btn(
+            "automatic",
+            state.automatic ? "Выключить автоподключение" : "Включить автоподключение",
+            "soft small",
+          ),
       ),
   );
 }
@@ -390,6 +421,8 @@ function settings() {
       `<div class="pair"><span>Оформление</span>${switcher([ic("sun", 16) + "Светлое", ic("moon", 16) + "Тёмное"], +state.prefs.dark, "theme")}</div>` +
       link("profile", "user-round", "Мой профиль", esc(state.prefs.nick || "Настроить профиль")) +
       link("network", "signal", "Сеть Tox", net()) +
+      link("versions", "folder", "Папка versions", esc(state.versions.path)) +
+      link("background", "mountain", "Фон мира", "Выбрать обложку или свою картинку") +
       link("google", "cloud", "Google Drive", state.drive ? "Авторизация сохранена" : "Вход через Google") +
       link("manage:5", "history", "Общий мир", "Сохранения и история версий") +
       link("manage:0", "sliders-horizontal", "Управление сервером", "Игроки, моды, копии и консоль") +
@@ -400,14 +433,9 @@ function profile() {
   avatar = state.prefs.avatar;
   dialog(
     "profile",
-    heading(
-      "Мой профиль",
-      state.service
-        ? "Чтобы сменить ник, отключитесь от Tox."
-        : "Ник виден в Tox. Имя и аватар хранятся на этом ПК.",
-    ) +
+    heading("Мой профиль", "Ник виден в Tox. Имя и аватар хранятся на этом ПК.") +
       `<div class="faces">${Array.from({ length: 8 }, (_, i) => btn("skin:" + i, face(i, 38), "skin " + (i === avatar ? "picked" : ""), "Аватар " + (i + 1))).join("")}</div>` +
-      input("Ник", "nickname", state.prefs.nick, 32, state.service ? "readonly" : "") +
+      input("Ник", "nickname", state.prefs.nick, 32) +
       input("Имя в приветствии", "display", state.prefs.display, 22) +
       buttons(btn("network", "Сеть Tox", "quiet") + btn("saveprofile", "Сохранить", "primary")),
   );
@@ -427,17 +455,15 @@ function hits(q) {
     list.push(
       ...all()
         .filter((w) => matches(w.title, q))
-        .map((w) => btn("world:" + w.id, art(w, "mini") + esc(w.title), "hit")),
+        .map((w) => btn("world:" + w.id, desktopArt(w, "mini") + esc(w.title), "hit")),
       ...groups.filter((g) => matches(g[2], q)).map((g) => btn("page:" + g[0], ic(g[1]) + g[2], "hit")),
     );
   $(".hits").innerHTML =
     list.slice(0, 40).join("") ||
     emptyBlock(
       "users-round",
-      "Ник не найден",
-      state.service
-        ? "Видны только участники общих групп и недавние встречи."
-        : "Для поиска подключитесь к сети.",
+      !state.coverage.length ? "Поиск игроков" : q.trim() ? "Ник не найден" : "Поиск по нику",
+      networkHint(),
       toxButton(),
     );
   $(".hit")?.classList.add("selected");
@@ -451,7 +477,8 @@ function userView(k) {
       personRow(k, true) +
       pair("Последняя встреча", u.online ? "Сейчас" : when(u.seen)) +
       buttons(
-        btn("key:" + k, ic("copy", 15) + "Ключ", "quiet") +
+        ib("block:" + k, "shield", "Заблокировать профиль") +
+          btn("key:" + k, ic("copy", 15) + "Ключ", "quiet") +
           (u.friend ? btn("invite:" + k, "Пригласить", "soft") : "") +
           (state.servers[k] ? btn("world:" + k, "Сервер", "primary") : ""),
       ),
@@ -485,6 +512,10 @@ function worldView(id, part = 0) {
       (state.ready
         ? link("address:0", "copy", "Адрес на ПК", "Скопировать локальный адрес") +
           (state.tunnel ? link("address:1", "link", "Адрес e4mc", "Скопировать адрес для друзей") : "") +
+          (state.tunnel
+            ? link("inviteCopy", "mail", "Скопировать приглашение", "Адрес и инструкция для друга")
+            : "") +
+          link("check", "signal", "Проверить связь", "Доступность сервера и время ответа") +
           (state.online
             ? link("privacy", "shield", "Видимость сервера", "Настроить приглашения и каталог")
             : "")
@@ -510,7 +541,7 @@ function worldView(id, part = 0) {
         (id === state.active ? link("manage:1", "users", "Белый список", "Настроить допуск игроков") : "");
   dialog(
     "world",
-    `<div class="sheet-art">${art(w, "banner")}${ib("close", "x", "Закрыть", "glass")}</div><div class="sheet-body"><div class="line"><span class="chip">${playing ? '<i class="live"></i>' + (remote ? "В сети" : live()) : ic("hard-drive", 14) + "На ПК"}</span><span class="grow"></span>${star(w)}</div><h2>${esc(w.title)}</h2><p class="copy">${summary(w)}</p><div class="buttons">${controls}</div>${switcher(["Обзор", "Сборка", "Игроки"], part, "detail")}${detail}</div>`,
+    `<div class="sheet-art">${desktopArt(w, "banner")}${ib("close", "x", "Закрыть", "glass")}</div><div class="sheet-body"><div class="line"><span class="chip">${playing ? '<i class="live"></i>' + (remote ? "В сети" : live()) : ic("hard-drive", 14) + "На ПК"}</span><span class="grow"></span>${star(w)}</div><h2>${esc(w.title)}</h2><p class="copy">${summary(w)}</p><div class="buttons">${controls}</div>${switcher(["Обзор", "Сборка", "Игроки"], part, "detail")}${detail}</div>`,
   );
 }
 function launch(id) {
@@ -531,7 +562,7 @@ function wizard(mode, id = state.active) {
     return toast("Во время игры доступно создание из активной сессии.");
   source = id;
   const w = world(id);
-  cover = mode === "edit" ? w.art : (w.art + 1) % 7;
+  cover = mode === "edit" ? w.art : 0;
   dialog(
     mode,
     heading(
@@ -559,7 +590,7 @@ function wizard(mode, id = state.active) {
                 `<option value="${v.id}" ${v.id === id ? "selected" : ""}>${esc(v.title)} · Forge · ${v.mods.length} мод.</option>`,
             )
             .join("")}</select></label>`) +
-      `<div class="caption">Обложка</div><div class="covers">${[0, 1, 2, 3, 4, 5, 6].map((i) => btn("cover:" + i, art({ art: i }, "sample"), "swatch " + (cover === i ? "picked" : ""), "Обложка " + (i + 1))).join("")}</div>` +
+      coverPicker() +
       buttons(
         btn("close", "Отмена", "quiet") +
           btn("saveworld", mode === "edit" ? "Сохранить" : "Создать сервер", "primary"),
@@ -649,7 +680,7 @@ function act(action, el) {
     case "skin":
     case "cover":
       if (op === "skin") avatar = +id;
-      else cover = +id;
+      else return chooseCover(id);
       $("#overlay .picked")?.classList.remove("picked");
       el.classList.add("picked");
       return;
@@ -662,9 +693,8 @@ function act(action, el) {
       return send("theme", { dark: !!+id });
     case "network":
       return network();
-    case "connect":
-      if (!state.service && !$("#nickname").value.trim()) return toast("Введите ник.");
-      return submit("connect", { nick: $("#nickname").value });
+    case "automatic":
+      return submit("automatic", { enabled: !state.automatic });
     case "google":
       return dialog(
         "google",
@@ -729,10 +759,14 @@ function act(action, el) {
       return submit("visibility", { id, title: $("#title")?.value, pack: $("#pack")?.value });
     case "check":
       return submit("check");
+    case "inviteCopy":
+      return send("inviteCopy");
     case "user":
       return userView(id);
     case "key":
       return send("key", { id });
+    case "block":
+      return submit("block", { id });
     case "friend":
       submit("friend", { id });
       return go("alerts");
@@ -779,6 +813,8 @@ function act(action, el) {
       return send("decide", { id, mid, yes: op === "yes" });
     case "copy":
       return send("copy", { id, mid });
+    default:
+      return adminAction(op, id);
   }
 }
 document.addEventListener("click", (ev) => {
@@ -836,10 +872,26 @@ function receive(data) {
   const first = !state,
     prev = state;
   state = JSON.parse(data);
-  if (first) page = state.section;
+  const routed = first || prev.route !== state.route;
+  if (routed) {
+    page = state.section;
+    filter = "";
+    tab = 0;
+    if (!first) {
+      closeModal();
+      document.body.classList.remove("show-nav", "show-friends");
+    }
+  }
   const redraw = () => {
     document.documentElement.classList.toggle("dark", state.prefs.dark);
-    render(first);
+    render(routed);
+    if (modal === "network") network();
+    if (
+      modal === "versions" &&
+      (prev.versions.revision !== state.versions.revision ||
+        prev.versions.launcher !== state.versions.launcher)
+    )
+      versionDialog();
     if (modal === "world") worldView(sheet, slot);
     if (modal === "settings") settings();
     if (modal === "find" || modal === "people") hits($("#query").value);
@@ -852,5 +904,6 @@ new QWebChannel(qt.webChannelTransport, (channel) => {
   bridge = channel.objects.panel;
   bridge.changed.connect(receive);
   bridge.notice.connect(toast);
+  bridge.coverChosen.connect(chooseCover);
   send("init");
 });

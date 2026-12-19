@@ -259,16 +259,17 @@ class ModManager:
             self.p, "Выберите профиль с папкой mods", str(self.path.parent)
         )
         if path:
-            target = Path(path)
-            if not (target / "mods").is_dir() or target.resolve() in (
-                files.ROOT / "server",
-                pub.sync.DATA / "server",
-            ):
-                self.report("Укажите профиль игры с подпапкой mods, отдельно от сервера.", True)
-                return
-            self.path = target
-            pub.preferences(profile=path)
-            self.refresh()
+            self.set_profile(Path(path))
+
+    def set_profile(self, target):
+        if not (target / "mods").is_dir() or target.resolve() in (
+            files.ROOT / "server", pub.sync.DATA / "server", files.SERVER.resolve()
+        ):
+            self.report("Укажите профиль игры с подпапкой mods, отдельно от сервера.", True)
+            return
+        pub.preferences(profile=str(target))
+        self.path = target
+        self.refresh()
 
     def open_local(self):
         folder = self.path / "mods"

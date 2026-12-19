@@ -253,7 +253,8 @@ class CloudTab:
 
     def save_paths(self):
         try:
-            tl_profile.save(self.root.text(), self.exe)
+            root = tl_profile.save(self.root.text(), self.exe)
+            self.root.setText(str(root))
         except (OSError, ValueError) as exc:
             self.p.feedback(str(exc))
             return False

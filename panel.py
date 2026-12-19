@@ -30,7 +30,7 @@ def worker(fn, *args):
 
 
 class Panel(QWidget, Interface, Training):
-    def __init__(self, demo=False, *, shared=None, desktop=False):
+    def __init__(self, demo=False, *, shared=None, desktop=False, auto_network=True):
         super().__init__()
         self.desktop = None
         self.use_desktop = desktop and not demo
@@ -71,9 +71,12 @@ class Panel(QWidget, Interface, Training):
         self.controls()
         if self.use_desktop:
             from desktop import Desktop
-            self.desktop = Desktop(self)
+            self.desktop = Desktop(self, auto_network=auto_network)
 
     def learn(self):
+        if self.desktop:
+            self.desktop.manage(6)
+            return
         self.tour = Panel(True)
         self.tour.setWindowModality(Qt.ApplicationModal)
         self.tour.setAttribute(Qt.WA_DeleteOnClose)
@@ -754,23 +757,22 @@ if __name__ == "__main__":
             try:
                 import desktop  # noqa: F401 - load the optional WebEngine bindings before constructing the UI
             except ImportError:
-                modern = False
-                QMessageBox.information(None, APP_NAME, "Для нового интерфейса выполните python setup_poc.py --ui. Сейчас откроется управление сервером.")
+                QMessageBox.critical(None, APP_NAME, "Не найдены компоненты панели. Выполните python setup_poc.py --ui.")
+                sys.exit(1)
         panel = Panel(shared=shared, desktop=modern)
+        navigate = panel.desktop.manage if panel.desktop else panel.navigate
         if "--tox" in sys.argv:
-            panel.navigate(7)
+            navigate(7)
         elif shared:
-            panel.navigate(5)
+            navigate(5)
         elif "--cloud" in sys.argv:
-            panel.navigate(4)
+            navigate(5 if modern else 4)
         elif "--versions" in sys.argv:
-            panel.navigate(5)
+            navigate(5)
         elif "--help" in sys.argv:
-            panel.navigate(6)
+            navigate(6)
         elif "--mods" in sys.argv:
-            panel.navigate(2)
-        if panel.desktop and panel.stack.currentIndex() not in (0, 7):
-            panel.desktop.manage(panel.stack.currentIndex(), refresh=False)
+            navigate(2)
         panel.show()
         if "--start" in sys.argv:
             QTimer.singleShot(300, panel.start)

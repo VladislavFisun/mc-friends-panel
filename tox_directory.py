@@ -385,6 +385,14 @@ class Directory:
     def command(self, op, *args):
         if op == "visible":
             self.visible = args[0]
+        elif op == "rename":
+            name = clean(args[0])
+            self.node.name = name.encode()
+            for group in self.groups:
+                self.node.rename(group)
+            self.frames.name = name
+            modsync.atomic(self.home / "settings.json", {"name": name})
+            self.next_hello = self.next_save = 0
         elif op == "publish":
             self.publish(*args)
         elif op == "chat":

@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -11,9 +12,10 @@ from PySide6.QtCore import QFile, QIODevice, QObject, Qt, QTimer, QUrl, Signal, 
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 import files
+from desktop_admin import Management
 from desktop_state import Library, connect_drive, drive_configured
 from tox_social import NICK, check, clean, labels
 
@@ -29,18 +31,23 @@ def document():
     html = html.replace("Прототип", "Панель").replace("data:;", "data: 'self';")
     for marker, value in {
         "STYLE": (src / "style.css").read_text("utf8")
-        + (src / "desktop.css").read_text("utf8"),
+        + (src / "desktop.css").read_text("utf8")
+        + (src / "management.css").read_text("utf8"),
         "ICONS": (assets / "icons.json").read_text("utf8"),
         "COMMON": bytes(channel.readAll()).decode()
         + "\n"
         + (src / "common.js").read_text("utf8"),
-        "APP": (src / "desktop.js").read_text("utf8"),
+        "APP": (src / "management.js").read_text("utf8")
+        + "\n"
+        + (src / "desktop.js").read_text("utf8"),
         "INTER": (assets / "inter.LICENSE").read_text("utf8"),
         "LUCIDE": (assets / "lucide.LICENSE").read_text("utf8"),
     }.items():
         html = html.replace("__" + marker + "__", value)
     for name in ("latin.woff2", "cyrillic.woff2", "worlds.png", "valley.png"):
-        html = html.replace("__" + name + "__", name)
+        html = html.replace(
+            "__" + name + "__", "sunset.png" if name.endswith(".png") else name
+        )
     return html, QUrl.fromLocalFile(str(assets) + "/")
 
 
@@ -66,8 +73,9 @@ class Desktop(QObject):
     changed = Signal(str)
     notice = Signal(str)
     finished = Signal(str, object)
+    coverChosen = Signal(str)
 
-    def __init__(self, panel, library=None):
+    def __init__(self, panel, library=None, *, auto_network=True):
         super().__init__(panel)
         self.p = panel
         self.net = panel.network
@@ -75,6 +83,8 @@ class Desktop(QObject):
             files.ROOT / "server", files.ROOT / "cloud-local/desktop"
         )
         self.base = panel.cloud.original
+        self.tools = Management(panel)
+        self.route = 0
         self.after_stop = None
         self.last = None
         self.section = "servers" if "--tox" in sys.argv else "home"
@@ -104,19 +114,29 @@ class Desktop(QObject):
         self.poller.timeout.connect(self.sync)
         self.poller.start()
         self.drive = drive_configured()
-        self.net.name.setText(self.library.prefs["nick"] or self.net.name.text())
+        nickname = self.library.prefs["nick"] or self.net.name.text()
+        try:
+            nickname = clean(nickname.strip())
+        except (ValueError, AttributeError):
+            nickname = "Player_" + secrets.token_hex(3)
+        if self.library.prefs["nick"] != nickname:
+            self.library.save(nick=nickname)
+        self.net.name.setText(nickname)
         if self.active != "main":
             self.select(self.active)
         self.home()
+        if auto_network:
+            self.net.set_automatic(self.library.prefs["autoTox"])
         self.view.loadFinished.connect(self.loaded)
         self.view.renderProcessTerminated.connect(lambda *_: self.loaded(False))
         self.view.setHtml(*document())
 
     def loaded(self, ok):
         if not ok:
-            self.manage(0)
-            self.p.feedback(
-                "Не удалось открыть интерфейс. Доступно управление сервером."
+            QMessageBox.warning(
+                self.p,
+                "F.K.A.E",
+                "Не удалось загрузить интерфейс. Перезапустите панель.",
             )
 
     @property
@@ -125,9 +145,11 @@ class Desktop(QObject):
 
     def manage(self, index, refresh=True):
         check(type(index) is int and 0 <= index < 8)
-        self.net.browsing = False
-        self.p.screens.setCurrentWidget(self.p.management)
+        self.section = "servers" if index == 7 else "manage"
+        self.route += 1
+        self.tools.index = None if index == 7 else index
         self.p.navigate(index, refresh=refresh)
+        self.sync()
 
     def home(self):
         self.p.screens.setCurrentWidget(self.view)
@@ -175,13 +197,22 @@ class Desktop(QObject):
                 dict(
                     id=active,
                     title="Общий мир",
-                    art=2,
+                    art=prefs["cloudArt"]
+                    if self.library.valid_art(prefs.get("cloudArt"))
+                    else 0,
                     saved=True,
                     mods=sorted(f.name for f in files.MODS.glob("*.jar")),
                 )
             )
         return dict(
             section=self.section,
+            route=self.route,
+            tools=self.tools.snapshot(),
+            versions=self.tools.versions(),
+            custom=self.library.custom,
+            coverBase=QUrl.fromLocalFile(str(self.library.covers) + "/").toString(
+                QUrl.FullyEncoded
+            ),
             prefs={**prefs, "nick": n.name.text()},
             worlds=worlds,
             active=active,
@@ -196,6 +227,8 @@ class Desktop(QObject):
             cloud=p.in_cloud,
             drive=self.drive,
             service=bool(n.worker),
+            automatic=n.automatic,
+            retrying=n.retry.isActive(),
             network=state["network"],
             coverage=state["coverage"],
             error=n.alert,
@@ -289,27 +322,30 @@ class Desktop(QObject):
             self.last = None
         elif op == "manage":
             self.manage(key)
+        elif op == "leave":
+            self.tools.index = None
+            self.section = "home"
+            self.p.stack.setCurrentIndex(0)
+        elif op == "tool":
+            self.tools.perform(data)
         elif op == "theme":
             lib.save(dark=bool(data["dark"]))
         elif op == "profile":
             nick = clean(data["nick"].strip())
-            check(
-                not n.worker or nick == n.name.text(),
-                "Для смены ника отключитесь от Tox.",
-            )
             avatar = data["avatar"]
             check(type(avatar) is int and avatar in range(8))
             display = data["display"].strip()
             lib.save(
                 nick=nick, avatar=avatar, display=clean(display, 22) if display else ""
             )
-            n.name.setText(nick)
-        elif op == "connect":
-            if not n.worker:
-                nick = clean(data["nick"].strip())
-                lib.save(nick=nick)
+            if nick != n.name.text():
                 n.name.setText(nick)
-            n.toggle()
+                if n.worker:
+                    n.worker.submit("rename", nick)
+        elif op == "automatic":
+            check(type(data["enabled"]) is bool)
+            lib.save(autoTox=data["enabled"])
+            n.set_automatic(data["enabled"])
         elif op == "drive":
             self.work(
                 "drive", connect_drive, "Завершите вход в Google Drive в браузере…"
@@ -320,6 +356,22 @@ class Desktop(QObject):
             lib.save(
                 favorites=[i for i in fav if i != key] if key in fav else [*fav, key]
             )
+        elif op == "coverPick":
+            path, _ = QFileDialog.getOpenFileName(
+                p, "Выбрать обложку", "", "Изображения (*.png *.jpg *.jpeg *.webp)"
+            )
+            if path:
+                name = lib.add_cover(path)
+                self.sync()
+                self.coverChosen.emit(name)
+        elif op == "coverSave":
+            if key == "cloud":
+                check(p.in_cloud and lib.valid_art(data["art"]))
+                lib.save(cloudArt=data["art"])
+            else:
+                check(key in lib.worlds)
+                lib.rename(key, lib.worlds[key]["title"], data["art"])
+            p.feedback("Обложка сохранена.")
         elif op == "rename":
             self.idle()
             lib.rename(key, data["title"], data["art"])
@@ -334,7 +386,7 @@ class Desktop(QObject):
                 data["art"],
                 bool(data["clone"]),
             )
-            check(type(art) is int and art in range(7))
+            check(lib.valid_art(art), "Выберите обложку из галереи.")
             task = partial(lib.create, key, title, art, clone)
             if p.running:
                 check(
@@ -375,6 +427,9 @@ class Desktop(QObject):
                 "Проверка уже выполняется или сервер ещё запускается.",
             )
             p.check()
+        elif op == "inviteCopy":
+            check(p.ready and p.public and p.host, "Дождитесь адреса e4mc.")
+            p.copy_invite()
         elif op == "visibility":
             if key == "hidden":
                 n.hide_server()
@@ -404,7 +459,9 @@ class Desktop(QObject):
             n.worker and key in n.state["people"],
             "Профиль недоступен. Проверьте подключение Tox.",
         )
-        if op == "friend":
+        if op == "block":
+            n.block_key(key)
+        elif op == "friend":
             n.worker.submit("request", key, "", "")
         elif op == "join":
             nick = data["nick"].strip()

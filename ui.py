@@ -187,8 +187,9 @@ class Interface:
         if self.use_desktop:
             self.screens = QStackedWidget(self)
             box(self, gap=0).addWidget(self.screens)
-            self.management = QWidget()
-            self.screens.addWidget(self.management)
+            # Legacy widgets maintain the server controllers, but cannot become a desktop screen.
+            self.management = QWidget(self)
+            self.management.hide()
         shell = box(self.management if self.use_desktop else self, horizontal=True, gap=0)
         self.rail = QFrame()
         self.rail.setObjectName("rail")
@@ -208,8 +209,6 @@ class Interface:
         base.addWidget(header)
         head = box(header, horizontal=True, gap=10)
         head.setContentsMargins(18, 9, 20, 9)
-        if self.use_desktop:
-            self.btn(head, "←  F.K.A.E", lambda: self.desktop.home(), "quiet")
         self.collapse = self.btn(head, "", self.toggle_side, "quiet")
         self.collapse.setIcon(icon("panel"))
         self.collapse.setToolTip("Свернуть или развернуть меню")

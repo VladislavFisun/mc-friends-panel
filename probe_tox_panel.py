@@ -50,13 +50,16 @@ def run():
         def create(name):
             return Worker(name, ends.get_nowait())
 
+        libraries = [Library(files.SERVER, h / "ui") for h in homes]
+        for lib, nick in zip(libraries, ("Анна", "Boris"), strict=True):
+            lib.save(nick=nick)
         with (
             patch("tox_tab.Worker", create),
             patch("tox_groups.groups", return_value=groups),
             patch.object(Node, "connect", local_bootstrap),
             patch(
                 "desktop.Library",
-                side_effect=[Library(files.SERVER, h / "ui") for h in homes],
+                side_effect=libraries,
             ),
         ):
             panels = []
@@ -80,10 +83,19 @@ def run():
                     p.setAttribute(Qt.WA_DontShowOnScreen, True)
                     p.show()
                     p.navigate(7)
-                    p.network.name.setText(name)
-                    p.network.connect.click()
+                    check(p.network.worker and p.network.name.text() == name)
                 a, b = [p.network for p in panels]
                 until(lambda: all(d.state["coverage"] for d in (a, b)))
+                print("PASS automatic Tox connection in both panels", flush=True)
+                panels[0].desktop.perform(
+                    "profile", dict(nick="Анна2", avatar=1, display="Анна")
+                )
+                until(
+                    lambda: any(
+                        u["name"] == "Анна2" for u in b.state["people"].values()
+                    )
+                )
+                print("PASS live nickname change without disconnect", flush=True)
                 b.tabs.button(1).click()
                 b.filter.setText("Нн")
                 check(b.table.rowCount() == 1, "Ник не найден.")

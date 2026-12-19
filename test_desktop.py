@@ -1,12 +1,15 @@
 """Offline tests for the local library, Tox events and the actual Qt WebChannel."""
 
 import json
+import queue
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import tl_profile
 from desktop_state import Library
 from panel import Panel, QApplication, Qt
 from test_tox import CHAT, PEER, Base, sample
@@ -41,7 +44,7 @@ class LibraryTests(unittest.TestCase):
         self.lib = Library(self.server, home / "library")
 
     def test_isolated_copy(self):
-        key = self.lib.create("main", "Копия", 2, True)
+        key = self.lib.create("main", "Копия", 0, True)
         self.lib.refresh()
         second = self.lib.server(key)
         self.assertEqual(self.lib.describe(key)["mods"], ["test.jar"])
@@ -51,12 +54,38 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual((second / "ops.json").read_text(), "[]")
         (second / "world/level.dat").write_bytes(b"change")
         self.assertEqual((self.server / "world/level.dat").read_bytes(), b"fixture")
-        self.lib.rename(key, "Другой мир", 6)
+        self.lib.rename(key, "Другой мир", 0)
         self.lib.save(active=key, dark=True)
         other = Library(self.server, self.lib.home)
         self.assertTrue(other.prefs["dark"])
-        self.assertEqual(other.worlds[key], {"title": "Другой мир", "art": 6})
+        self.assertEqual(other.worlds[key], {"title": "Другой мир", "art": 0})
         self.assertEqual(other.prefs["active"], key)
+
+    def test_select_versions_directly_or_by_parent(self):
+        root = self.server / "Папка игры"
+        versions = root / "versions"
+        versions.mkdir(parents=True)
+        with patch.object(tl_profile, "PREFS", self.lib.home / "test-launcher.json"):
+            for path in (versions, root):
+                self.assertEqual(tl_profile.save(path, ""), root)
+                self.assertEqual(tl_profile.settings(), (str(root), ""))
+            with self.assertRaises(ValueError):
+                tl_profile.save(root / "mods", "")
+            self.assertEqual(tl_profile.settings(), (str(root), ""))
+
+    def test_persistent_local_cover(self):
+        self.assertEqual(self.lib.describe("main")["art"], 0)
+        name = self.lib.add_cover(Path("design/assets/valley.png"))
+        self.lib.rename("main", "Test", name)
+        other = Library(self.server, self.lib.home)
+        self.assertEqual(other.describe("main")["art"], name)
+        self.assertEqual(other.custom, [name])
+        other.rename("main", "Test", 0)
+        self.assertEqual(Library(self.server, self.lib.home).describe("main")["art"], 0)
+        with self.assertRaises(ValueError):
+            self.lib.add_cover(self.server / "ops.json")
+        with self.assertRaises(ValueError):
+            self.lib.rename("main", "Test", "../world/level.dat")
 
     def test_empty_and_interrupted_creation(self):
         key = self.lib.create("main", "С нуля", 0, False)
@@ -68,14 +97,14 @@ class LibraryTests(unittest.TestCase):
             patch("desktop_state.shutil.copy2", side_effect=OSError),
             self.assertRaises(OSError),
         ):
-            self.lib.create("main", "Ошибка", 1, True)
+            self.lib.create("main", "Ошибка", 0, True)
         self.assertEqual(list(self.lib.home.iterdir()), [self.lib.home / key])
 
     def test_guest_access_does_not_transfer(self):
         guest = '[{"name":"Guest"}]'
         (self.server / "whitelist.json").write_text(guest)
         (self.server / ".fkae-guests.json").write_text(guest)
-        key = self.lib.create("main", "Копия", 3, True)
+        key = self.lib.create("main", "Копия", 0, True)
         self.lib.refresh()
         self.assertEqual((self.lib.server(key) / "whitelist.json").read_text(), "[]")
         self.assertEqual((self.server / "whitelist.json").read_text(), guest)
@@ -152,6 +181,40 @@ class DesktopTests(unittest.TestCase):
                 return values[0]
         self.fail("No JavaScript response")
 
+    def test_auto_connect_retry_and_manual_opt_out(self):
+        app = QApplication.instance() or QApplication([])
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("tox_tab.Worker") as worker,
+            patch("tox_groups.HOME", Path(tmp)),
+        ):
+            lib = Library(Path.cwd() / "server", tmp)
+            instance = Mock(output=queue.SimpleQueue(), stopping=threading.Event())
+            worker.return_value = instance
+            with patch.object(desktop, "Library", return_value=lib):
+                panel = Panel(desktop=True)
+                try:
+                    n = panel.network
+                    instance.start.assert_called_once()
+                    self.assertRegex(lib.prefs["nick"], r"^Player_[0-9a-f]{6}$")
+                    self.assertIsNone(n.published)
+                    instance.output.put(("closed", None))
+                    n.poll()
+                    self.assertTrue(n.retry.isActive())
+                    n.retry.stop()
+                    n.ensure_connected()
+                    self.assertEqual(instance.start.call_count, 2)
+                    panel.desktop.perform("automatic", {"enabled": False})
+                    instance.output.put(("closed", None))
+                    n.poll()
+                    self.assertFalse(n.retry.isActive())
+                    self.assertFalse(Library(lib.base, lib.home).prefs["autoTox"])
+                finally:
+                    panel.close()
+                    panel.deleteLater()
+                    app.processEvents()
+                    self.wait()
+
     def test_real_panel_navigation_and_data(self):
         app = QApplication.instance() or QApplication([])
         with (
@@ -160,7 +223,7 @@ class DesktopTests(unittest.TestCase):
                 desktop, "Library", return_value=Library(Path.cwd() / "server", tmp)
             ),
         ):
-            self.w = Panel(desktop=True)
+            self.w = Panel(desktop=True, auto_network=False)
             w = self.w
             w.setAttribute(Qt.WA_DontShowOnScreen, True)
             w.resize(1360, 860)
@@ -179,9 +242,47 @@ class DesktopTests(unittest.TestCase):
                 self.wait(240)
                 self.assertEqual(w.desktop.library.prefs["nick"], "Player")
                 self.js("act('new');act('creation:1')")
-                self.assertEqual(self.js("$$('.swatch').length"), 7)
+                self.assertEqual(
+                    self.js(
+                        "document.querySelectorAll('#cover-options .sunset').length"
+                    ),
+                    1,
+                )
                 self.js("act('close')")
                 self.wait(200)
+                self.js("$('.change-cover').click()")
+                with patch(
+                    "desktop.QFileDialog.getOpenFileName",
+                    return_value=(str(Path.cwd() / "design/assets/valley.png"), ""),
+                ):
+                    self.js("act('coverPick')")
+                    self.wait(250)
+                self.assertTrue(self.js("!!$('#cover-preview .photo')"))
+                self.js("act('coverSave')")
+                self.wait(300)
+                self.assertTrue(self.js("!!$('.hero .photo')"))
+                self.js(
+                    "let checkCover=new Image();checkCover.src=getComputedStyle($('.hero .photo')).backgroundImage.split('),')[0].slice(5,-1);void 0"
+                )
+                self.wait(300)
+                self.assertGreater(self.js("checkCover.naturalWidth"), 0)
+                version_dir = Path(tmp) / "Игра" / "versions"
+                (version_dir / "Forge Test" / "mods").mkdir(parents=True)
+                with (
+                    patch.object(tl_profile, "PREFS", Path(tmp) / "launcher.json"),
+                    patch(
+                        "desktop_admin.QFileDialog.getExistingDirectory",
+                        return_value=str(version_dir),
+                    ),
+                ):
+                    self.js("act('settings');act('versions');act('tool:versionsPick')")
+                    self.wait(200)
+                    self.assertEqual(
+                        self.js("$('#versionPath').value"), str(version_dir)
+                    )
+                    self.assertEqual(tl_profile.settings()[0], str(version_dir.parent))
+                    self.js("act('close')")
+                    self.wait(200)
                 key = "af" * 32
                 w.network.state["people"][key] = dict(
                     name="<b>Игрок</b>", friend=True, online=True, seen=int(time.time())
@@ -205,12 +306,40 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(self.js("!!$('#msg')"))
                 self.js("act('addfriends');hits('игро')")
                 self.assertEqual(self.js("$$('.hit').length"), 1)
-                self.js("act('manage:4')")
-                self.wait()
-                self.assertEqual(w.stack.currentIndex(), 4)
-                self.assertEqual(w.screens.currentWidget(), w.management)
-                w.desktop.home()
-                self.assertEqual(w.screens.currentWidget(), w.desktop.view)
+                with patch.object(w.cloud.history, "load"):
+                    for index in range(7):
+                        self.js(f"act('manage:{index}')")
+                        self.wait(120)
+                        self.assertEqual(w.stack.currentIndex(), index)
+                        self.assertEqual(w.screens.currentWidget(), w.desktop.view)
+                        self.assertFalse(w.management.isVisible())
+                        self.assertEqual(
+                            self.js("$('.control-tab.chosen')?.dataset.a"),
+                            f"manage:{index}",
+                        )
+                        if index == 2:
+                            with (
+                                patch(
+                                    "files.common_jars", return_value=[Path("mod.jar")]
+                                ),
+                                patch("publish_mods.preferences") as save,
+                            ):
+                                w.reload_mods()
+                                w.desktop.sync()
+                                self.wait(120)
+                                self.js("$('[data-jar]').click()")
+                                self.wait(120)
+                                self.assertNotIn("mod.jar", w.selected())
+                                save.assert_called_once()
+                            self.js("act('modTab:1')")
+                            self.wait(120)
+                            self.assertEqual(
+                                self.js("$('#forge-profile option')?.textContent"),
+                                "Forge Test",
+                            )
+                            self.js("act('modTab:2')")
+                            self.wait(120)
+                            self.assertTrue(self.js("!!$('[data-a=\"tool:bundle\"]')"))
             finally:
                 w.close()
                 w.deleteLater()

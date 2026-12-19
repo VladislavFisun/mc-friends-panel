@@ -71,6 +71,10 @@ class NetworkTab:
         self.published = None
         self.audience = ""
         self.browsing = False
+        self.automatic = False
+        self.retry_seconds = 5
+        self.retry = QTimer(p, singleShot=True)
+        self.retry.timeout.connect(self.ensure_connected)
         self.waiting = None
         self.route = ""
         self.rows = []
@@ -169,6 +173,19 @@ class NetworkTab:
                 "visible", self.browsing or (self.shown and self.page == 0)
             )
 
+    def set_automatic(self, enabled):
+        self.automatic = enabled
+        self.retry.stop()
+        self.retry_seconds = 5
+        if enabled:
+            self.ensure_connected()
+        elif self.worker and not self.worker.stopping.is_set():
+            self.toggle()
+
+    def ensure_connected(self):
+        if self.automatic and not self.worker and not self.p.closing:
+            self.toggle()
+
     def toggle(self):
         if self.worker:
             self.hide_server()
@@ -189,6 +206,8 @@ class NetworkTab:
         self.render()
 
     def shutdown(self):
+        self.automatic = False
+        self.retry.stop()
         if self.worker:
             self.worker.stopping.set()
             self.worker.join(timeout=3)
@@ -219,6 +238,11 @@ class NetworkTab:
                 self.audience = ""
                 self.abort_approval()
                 self.connect.limit()
+                if self.automatic and not self.p.closing:
+                    self.retry.start(self.retry_seconds * 1000)
+                    self.retry_seconds = min(self.retry_seconds * 2, 120)
+                elif not self.shown:
+                    self.timer.stop()
             elif kind in ("error", "notice"):
                 self.alert = data or "Не удалось подключиться к Tox."
                 self.p.feedback(self.alert)
@@ -226,6 +250,8 @@ class NetworkTab:
                     self.hide_server()
             elif kind == "view":
                 self.state = data
+                if data["network"] or data["coverage"]:
+                    self.retry_seconds = 5
             self.render()
         if self.published and self.worker:
             p = self.p
@@ -454,7 +480,9 @@ class NetworkTab:
         item = self.current()
         if not item:
             return
-        k = item[0]
+        self.block_key(item[0])
+
+    def block_key(self, k):
         if (
             QMessageBox.question(
                 self.p,

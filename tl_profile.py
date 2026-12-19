@@ -40,10 +40,17 @@ def settings():
         return str(detect()), str(exe) if exe.is_file() else ""
 
 
-def save(root, exe):
+def game_root(root):
     root = Path(os.path.expandvars(str(root).strip().strip('"')))
+    if root.name.casefold() == "versions":
+        root = root.parent
     if not root.is_absolute() or not (root / "versions").is_dir():
-        raise ValueError("Укажите папку игры TLauncher, в которой есть versions.")
+        raise ValueError("Укажите папку versions или папку Minecraft, содержащую versions.")
+    return root
+
+
+def save(root, exe):
+    root = game_root(root)
     if exe and (
         not Path(exe).is_absolute() or Path(exe).suffix.lower() != ".exe" or not Path(exe).is_file()
     ):
