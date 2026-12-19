@@ -2,11 +2,116 @@ import json
 import threading
 import webbrowser
 
-from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox, QWidget
 
 import cloud_sync as sync
 import files
-from ui import card, label, row
+from ui import box, card, label, row
+
+
+class ConsoleCloudSteps:
+    """Shortcuts to the same session and actions as the Cloud tab."""
+
+    def __init__(self, p, area):
+        self.p = p
+        layout = card(area, pad=16)
+        layout.setSpacing(7)
+        header = row(layout)
+        label(header, "Облачный мир", "title")
+        self.status = label(header, "", "ok", 1, True)
+        p.btn(header, "Настройки облака", lambda: p.navigate(5), "quiet")
+        self.toggle = p.btn(header, "Свернуть", self.fold, "copy")
+        self.body = QWidget()
+        layout.addWidget(self.body)
+        body = box(self.body, gap=9)
+        label(
+            body,
+            "1   Откройте ОБЛАКО.cmd для быстрого входа. Если панель уже открыта, начните с шага 2.",
+            "meta",
+            wrap=True,
+        )
+        actions = row(body, 8)
+
+        def step(title, width):
+            column = box(gap=5)
+            actions.addLayout(column, width)
+            label(column, title, "sub")
+            return column
+
+        self.refresh = p.btn(step("2   Проверка", 20), "Обновить статус", lambda: p.cloud.refresh.click())
+        self.start = p.btn(
+            step("3   Запуск", 30), "Получить мир и запустить", lambda: p.cloud.take.click(), "primary"
+        )
+        self.address = f"127.0.0.1:{sync.PORT}"
+        self.copy = p.btn(
+            step(f"4   {self.address}", 22),
+            "Копировать адрес",
+            lambda: p.copy(
+                self.address,
+                "Адрес скопирован. В Minecraft откройте «Сетевая игра» → «Прямое подключение».",
+            ),
+        )
+        self.stop = p.btn(
+            step("5   После игры", 28), "Остановить и передать", lambda: p.cloud.finish.click(), "danger"
+        )
+        self.hint = label(body, "", "muted", wrap=True)
+
+    def fold(self):
+        expand = self.body.isHidden()
+        self.body.setVisible(expand)
+        self.toggle.setText("Свернуть" if expand else "Развернуть")
+
+    def update(self, cloud):
+        p = self.p
+        self.refresh.limit(cloud.refresh.reason)
+        self.start.limit(
+            cloud.take.reason or ("Мир уже получен на этом ПК." if cloud.live or cloud.mine else "")
+        )
+        self.stop.limit(
+            cloud.finish.reason
+            if cloud.live and p.running
+            else "Передать можно только облачный мир, запущенный на этом ПК."
+        )
+        if p.busy:
+            status, hint = "Подождите", p.busy
+        elif cloud.live:
+            if p.stopping:
+                status, hint = "Сохранение", "Не закрывайте панель до подтверждения передачи."
+            elif p.ready:
+                status = "Игра идёт"
+                hint = (
+                    "В Minecraft выберите «Сетевая игра» → «Прямое подключение» и вставьте адрес из шага 4."
+                )
+            else:
+                status, hint = (
+                    "Запуск Forge",
+                    "Дождитесь загрузки мира, затем подключитесь по адресу из шага 4.",
+                )
+        elif p.running:
+            status, hint = "Обычный сервер", "Сначала остановите обычный сервер на вкладке «Главная»."
+        elif cloud.error:
+            status, hint = "Проверьте статус", cloud.error
+        elif cloud.mine:
+            status, hint = (
+                "Сеанс не завершён",
+                "Откройте «Настройки облака», чтобы проверить сохранение и повторить передачу.",
+            )
+        elif cloud.state.get("owner"):
+            status, hint = "Мир занят", cloud.info.text() + ". После передачи обновите статус."
+        elif cloud.state:
+            status = cloud.info.text()
+            hint = (
+                cloud.message.text()
+                if cloud.published
+                else "Запустите мир и дождитесь сообщения «Игра идёт»."
+            )
+        else:
+            status, hint = (
+                "Статус неизвестен",
+                "Обновите статус, чтобы узнать, свободен ли мир. Для игры с друзьями включите e4mc в настройках облака.",
+            )
+        self.status.setText(status)
+        self.hint.setText(hint)
 
 
 class CloudTab:
@@ -18,6 +123,7 @@ class CloudTab:
         self.mine = False
         self.saved = False
         self.error = ""
+        self.published = False
         self.lock = threading.Lock()
         self.original = (files.SERVER, files.MODS, files.CONFIG, files.BACKUPS)
         head = card(area)
@@ -123,6 +229,7 @@ class CloudTab:
                 or "Панель загрузит последнюю проверенную копию. После остановки она сохранит новую версию в Google Drive и освободит мир."
             )
         )
+        p.cloud_steps.update(self)
 
     def copy_address(self):
         self.p.copy(
@@ -168,6 +275,8 @@ class CloudTab:
             "release": "Освобождаем сеанс…",
         }[op]
         p.busy = msg
+        self.error = ""
+        self.published = False
         self.message.setText(msg)
         self.message.setStyleSheet("color:#a1e6d3")
         name = self.name.text().strip()
@@ -214,12 +323,14 @@ class CloudTab:
         p.reset_feedback()
         if isinstance(result, Exception):
             p.closing = False
-            self.message.setText(str(result) + " Обновите статус перед повтором.")
+            self.error = str(result) + " Обновите статус перед повтором."
+            self.message.setText(self.error)
             self.message.setStyleSheet("color:#ffbd94")
             p.note(self.message.text())
             p.controls()
             return
         self.state = result
+        self.published = op == "publish"
         self.mine = self.session.owned(result)
         self.saved = (
             self.mine
@@ -242,7 +353,7 @@ class CloudTab:
             if not p.running:
                 self.switch(False)
                 self.submit("release")
-            else:
+            elif p.stack.currentIndex() == 5:
                 p.navigate(0)
         p.controls()
         if p.closing and op == "publish":

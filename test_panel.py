@@ -1,7 +1,7 @@
 """Run with python -m unittest test_panel on Windows; no real Java or clipboard changes."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from panel import LOCAL, VERSION, Panel, QApplication, Qt
 
@@ -98,3 +98,64 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(w.step, 1)
         w.lesson_controls[0].click()
         self.assertEqual(w.step, 0)
+
+    def test_console_cloud_steps(self):
+        w = self.make_panel()
+        w.navigate(4)
+        steps = w.cloud_steps
+        cloud = w.cloud
+        with patch.object(cloud, "submit") as submit, patch("panel.QApplication.clipboard") as clipboard:
+            steps.refresh.click()
+            submit.assert_called_once_with("status")
+            cloud.state = {"version": 3, "owner": {"name": "Alex"}}
+            cloud.update()
+            steps.start.click()
+            self.assertIn("Alex", steps.hint.text())
+            submit.assert_called_once_with("status")
+            cloud.state["owner"] = None
+            cloud.update()
+            steps.start.click()
+            submit.assert_called_with("take")
+            cloud.session = Mock()
+            cloud.session.owned.return_value = False
+
+            def simulated_start():
+                w.running = w.ready = True
+
+            with (
+                patch.object(cloud, "switch", side_effect=lambda active: setattr(cloud, "live", active)),
+                patch.object(w, "start", side_effect=simulated_start),
+            ):
+                cloud.done("take", {"version": 3, "owner": {"name": "Vlad"}})
+                self.assertEqual(w.stack.currentIndex(), 4)
+                self.assertFalse(steps.stop.reason)
+                w.host = "public.example"
+                steps.copy.click()
+                clipboard.return_value.setText.assert_called_once_with("127.0.0.1:25566")
+                steps.stop.click()
+                self.assertTrue(w.stopping)
+                w.world_saved = True
+                w.events.put(("exit", 0))
+                w.poll()
+                submit.assert_called_with("publish")
+                cloud.done("publish", {"version": 4, "owner": None})
+                self.assertEqual(w.stack.currentIndex(), 4)
+                self.assertIn("№4", steps.status.text())
+                self.assertIn("Копия проверена", steps.hint.text())
+            steps.toggle.click()
+            self.assertTrue(steps.body.isHidden())
+            steps.toggle.click()
+            self.assertFalse(steps.body.isHidden())
+
+    def test_console_cannot_stop_local_as_cloud(self):
+        w = self.make_panel()
+        w.navigate(4)
+        w.running = w.ready = True
+        w.controls()
+        with patch.object(w, "send") as send:
+            w.cloud_steps.stop.click()
+            send.assert_not_called()
+        self.assertFalse(w.stopping)
+        w.running = w.ready = False
+        w.cloud.done("status", RuntimeError("Ошибка связи"))
+        self.assertIn("Ошибка связи", w.cloud_steps.hint.text())

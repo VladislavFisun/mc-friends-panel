@@ -364,13 +364,19 @@ class Interface:
         self.copy_backup = self.btn(foot, "Копировать путь", self.copy_path, "copy")
 
     def console_page(self, area):
-        c = card(area, 1)
+        if not self.demo:
+            from cloud_tab import ConsoleCloudSteps
+
+            self.cloud_steps = ConsoleCloudSteps(self, area)
+        c = card(area, 1, pad=16)
+        c.setSpacing(8)
         head = row(c)
         label(head, "Консоль сервера", "title", 1)
         self.copy_log = self.btn(head, "Скопировать журнал", self.copy_console, "copy")
         self.btn(head, "Папка журналов", lambda: self.folder("logs"), "quiet")
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=1200)
-        self.log.setMinimumHeight(130)
+        self.log.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.log.setMinimumHeight(74)
         self.log.selectionChanged.connect(self.log_selection)
         c.addWidget(self.log, 1)
         cmd = row(c)

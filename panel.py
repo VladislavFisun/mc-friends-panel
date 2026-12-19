@@ -308,11 +308,20 @@ class Panel(QWidget, Interface, Training):
             or "Сохраните копию перед установкой модов. Самая новая копия вверху списка."
         )
         self.copy_backup.limit("Выберите копию в списке." if not self.archive_list.selectedItems() else "")
+        console_wait = (
+            wait
+            if live or self.failed or self.demo
+            else (
+                self.busy
+                or "Для команд запустите облачный мир выше или обычный сервер на вкладке «Главная»."
+            )
+        )
         self.send_btn.limit(
-            wait or ("" if self.command.text().strip().lstrip("/") else "Введите команду, например list.")
+            console_wait
+            or ("" if self.command.text().strip().lstrip("/") else "Введите команду, например list.")
         )
         self.cmd_hint.setText(
-            wait
+            console_wait
             or "Команда list покажет игроков в мире. Выделите текст, чтобы скопировать только нужные строки."
         )
         self.log_selection()
@@ -522,14 +531,14 @@ class Panel(QWidget, Interface, Training):
                 self.note(f"Сервер завершил работу. Код {data}. Подробности в server/logs/latest.log.")
                 if self.in_cloud:
                     self.cloud.switch(False)
-                    self.navigate(5)
+                    if self.stack.currentIndex() != 4:
+                        self.navigate(5)
                     if not self.failed and self.world_saved:
                         self.cloud.submit("publish")
                     else:
                         self.closing = False
-                        self.cloud.message.setText(
-                            "Сохранение не подтверждено. Публикация отменена. Обновите статус и проверьте локальный мир."
-                        )
+                        self.cloud.error = "Сохранение не подтверждено. Публикация отменена. Обновите статус и проверьте локальный мир."
+                        self.cloud.message.setText(self.cloud.error)
                     self.controls()
                     continue
                 self.controls()
@@ -678,7 +687,7 @@ if __name__ == "__main__":
     else:
         panel = Panel()
         if "--cloud" in sys.argv:
-            panel.navigate(5)
+            panel.navigate(4)
         panel.show()
         if "--start" in sys.argv:
             QTimer.singleShot(300, panel.start)
