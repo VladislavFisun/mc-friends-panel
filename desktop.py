@@ -1,6 +1,7 @@
 """Embedded local desktop UI. Only typed panel operations cross the Qt channel."""
 
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -9,7 +10,18 @@ import threading
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QIODevice, QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import (
+    QFile,
+    QIODevice,
+    QMimeData,
+    QObject,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -17,7 +29,9 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 import desktop_packs
 import files
+import mod_manager
 from desktop_admin import Management
+from desktop_client import ClientSession
 from desktop_state import Library, connect_drive, drive_configured
 from tox_social import NICK, check, clean, labels
 
@@ -40,6 +54,8 @@ def document():
         + "\n"
         + (src / "common.js").read_text("utf8"),
         "APP": (src / "management.js").read_text("utf8")
+        + "\n"
+        + (src / "pack_editor.js").read_text("utf8")
         + "\n"
         + (src / "desktop.js").read_text("utf8"),
         "INTER": (assets / "inter.LICENSE").read_text("utf8"),
@@ -78,6 +94,8 @@ class Desktop(QObject):
     coverChosen = Signal(str)
     packChoices = Signal(str)
     packReady = Signal(str)
+    zipReady = Signal(str)
+    allowNick = Signal(str)
 
     def __init__(self, panel, library=None, *, auto_network=True):
         super().__init__(panel)
@@ -88,6 +106,8 @@ class Desktop(QObject):
         )
         self.base = panel.cloud.original
         self.tools = Management(panel)
+        self.client = ClientSession(self)
+        self.archives = {}
         self.route = 0
         self.after_stop = None
         self.last = None
@@ -147,11 +167,12 @@ class Desktop(QObject):
     def active(self):
         return self.library.prefs["active"]
 
-    def manage(self, index, refresh=True):
+    def manage(self, index, refresh=True, world_mods=False):
         check(type(index) is int and 0 <= index < 8)
         self.section = "servers" if index == 7 else "manage"
         self.route += 1
         self.tools.index = None if index == 7 else index
+        self.tools.world_mods = index == 2 and world_mods
         self.p.navigate(index, refresh=refresh)
         self.sync()
 
@@ -218,6 +239,7 @@ class Desktop(QObject):
                 QUrl.FullyEncoded
             ),
             prefs={**prefs, "nick": n.name.text()},
+            client=self.client.snapshot(),
             worlds=worlds,
             active=active,
             busy=p.busy,
@@ -261,7 +283,13 @@ class Desktop(QObject):
             self.changed.emit(data)
 
     def work(self, op, fn, description):
-        self.idle()
+        if op in ("packEdit", "zip"):
+            check(
+                not self.p.busy and not self.p.stopping,
+                "Дождитесь завершения операции.",
+            )
+        else:
+            self.idle()
         self.p.busy = description
         self.p.controls()
 
@@ -288,7 +316,13 @@ class Desktop(QObject):
         def read():
             try:
                 details = desktop_packs.preview(profile)
-            except (OSError, ValueError, RuntimeError) as exc:
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                TypeError,
+                AttributeError,
+            ) as exc:
                 details = {"error": str(exc), "mods": []}
             self.packReady.emit(json.dumps(dict(id=key, request=request, **details)))
 
@@ -299,6 +333,12 @@ class Desktop(QObject):
         self.p.controls()
         if isinstance(result, Exception):
             self.notice.emit(str(result))
+        elif op == "packEdit":
+            self.tools.pack_revision += 1
+            self.notice.emit(result)
+        elif op == "zip":
+            self.archives[result.name] = result
+            self.zipReady.emit(result.name)
         elif op == "create":
             self.library.refresh()
             self.select(result)
@@ -314,6 +354,7 @@ class Desktop(QObject):
         self.sync()
 
     def stopped(self):
+        self.client.reset()
         if self.after_stop:
             task, self.after_stop = self.after_stop, None
             if self.p.world_saved and not self.p.failed and not self.p.closing:
@@ -345,7 +386,7 @@ class Desktop(QObject):
         if op == "init":
             self.last = None
         elif op == "manage":
-            self.manage(key)
+            self.manage(key, world_mods=data.get("worldMods") is True)
         elif op == "leave":
             self.tools.index = None
             self.section = "home"
@@ -366,6 +407,10 @@ class Desktop(QObject):
                 "Папка versions изменилась. Выберите сборку заново.",
             )
             lib.add_pack(folder, data["name"])
+            if self.tools.index in (0, 2):
+                self.manage(2)
+                p.feedback("Сборка добавлена.")
+                return
             self.tools.index = None
             self.p.stack.setCurrentIndex(0)
             self.section = "packs"
@@ -377,13 +422,45 @@ class Desktop(QObject):
             p.feedback("Сборка удалена из панели. Файлы игры сохранены.")
         elif op == "packPreview":
             self.preview_pack(key, data["request"])
-        elif op == "packProfile":
-            check(not p.busy, p.busy)
-            profile = lib.pack(key)
-            desktop_packs.jars(profile)
-            p.manager.set_profile(profile)
-            p.manager.tabs.setCurrentIndex(1)
-            self.manage(2)
+        elif op == "packManage":
+            lib.pack(key)
+            lib.save(activePack=key)
+            if not data.get("overview"):
+                self.manage(2)
+        elif op in ("packChoice", "packToggle", "packJar", "packFolder", "packZip"):
+            self.pack_action(op, key, data)
+        elif op == "worldZip":
+            check(
+                self.tools.world_mods
+                and key == ("cloud" if p.in_cloud else self.active),
+                "Откройте моды нужного мира.",
+            )
+            chosen = set(p.selected())
+            jars = [f for f in files.common_jars() if f.name in chosen]
+            check(
+                len(jars) == len(chosen), "Список модов изменился. Обновите страницу."
+            )
+            title = "Общий мир" if p.in_cloud else lib.worlds[key]["title"]
+            self.work(
+                "zip",
+                partial(desktop_packs.export_zip, title, jars),
+                "Готовим ZIP для друга…",
+            )
+        elif op == "zipInstruction":
+            p.copy(files.FRIEND_STEPS, "Инструкция для друга скопирована.")
+        elif op in ("zipCopy", "zipFolder"):
+            path = self.archives.get(data["name"])
+            check(
+                path and path.is_file() and not path.is_symlink(),
+                "Соберите ZIP заново.",
+            )
+            if op == "zipFolder":
+                os.startfile(path.parent)
+            else:
+                mime = QMimeData()
+                mime.setUrls([QUrl.fromLocalFile(str(path))])
+                QGuiApplication.clipboard().setMimeData(mime)
+                p.feedback("ZIP скопирован. Вставьте его в переписку с другом.")
         elif op == "theme":
             lib.save(dark=bool(data["dark"]))
         elif op == "profile":
@@ -471,23 +548,40 @@ class Desktop(QObject):
                 self.work("create", task, "Готовим отдельную папку сервера…")
         elif op == "select":
             self.select(key)
+            if self.tools.index in (1, 2, 3, 4):
+                p.navigate(self.tools.index)
         elif op == "start":
+            self.idle()
+            self.client.reset()
+            if not self.client.plan(key, data):
+                return
             self.select(key)
             mode = 0 if data["public"] else 1
             p.modes.button(mode).setChecked(True)
             p.select_mode(mode)
             p.start()
+            if p.running:
+                self.client.server = p.proc
+            else:
+                self.client.reset()
         elif op == "stop":
             check(p.running and not p.stopping)
             p.stop()
         elif op == "address":
             check(p.ready and (not data["remote"] or (p.public and p.host)))
             p.copy_address(int(bool(data["remote"])))
-        elif op == "check":
+        elif op in ("check", "retryGame"):
             check(
                 p.ready and not p.pending,
                 "Проверка уже выполняется или сервер ещё запускается.",
             )
+            if op == "retryGame":
+                check(
+                    self.client.phase == "error" and self.client.current(),
+                    "Сессия уже завершена.",
+                )
+                self.client.phase = "waiting"
+                self.client.error = ""
             p.check()
         elif op == "inviteCopy":
             check(p.ready and p.public and p.host, "Дождитесь адреса e4mc.")
@@ -514,6 +608,43 @@ class Desktop(QObject):
             p.copy(key, "Ключ профиля скопирован.")
         else:
             self.social(op, key, data)
+
+    def pack_action(self, op, key, data):
+        lib = self.library
+        check(
+            self.tools.index == 2
+            and not self.tools.world_mods
+            and lib.prefs["activePack"] == key,
+            "Откройте нужную сборку заново.",
+        )
+        profile = lib.pack(key)
+        if op == "packChoice":
+            lib.choose_mod(key, data["role"], data["name"], data["checked"])
+        elif op == "packZip":
+            self.work(
+                "zip",
+                partial(desktop_packs.export_profile, profile, data),
+                "Проверяем зависимости и готовим ZIP для друга…",
+            )
+        elif op == "packFolder":
+            desktop_packs.jars(profile)
+            os.startfile(profile / "mods")
+        elif op == "packJar":
+            desktop_packs.jars(profile)
+            name, _ = QFileDialog.getOpenFileName(
+                self.p, f"Добавить мод в {profile.name}", "", "Forge (*.jar)"
+            )
+            if name:
+                self.work(
+                    "packEdit",
+                    partial(mod_manager.add_jar, profile / "mods", Path(name)),
+                    "Проверяем мод…",
+                )
+        else:
+            path = desktop_packs.editable_file(profile, data["name"])
+            self.work(
+                "packEdit", partial(mod_manager.toggle_jar, path), "Переключаем мод…"
+            )
 
     def social(self, op, key, data):
         n = self.net

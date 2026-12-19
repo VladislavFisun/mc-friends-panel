@@ -301,10 +301,75 @@ function section() {
   return (
     top +
     (page === "packs"
-      ? `<div class="pack-bar">${link("versions", "folder", "Папка versions", esc(state.versions.path))}${btn("manage:2", ic("puzzle", 15) + "Управление модами", "soft small")}</div>`
+      ? `<div class="pack-bar">${link("versions", "folder", "Папка versions", esc(state.versions.path))}</div>`
       : "") +
     `<div class="toolbar">${tabs.length ? switcher(tabs, tab) : ""}${search(page === "friends" ? "Найти по нику или метке" : "Поиск по названию или сборке", filter)}${["servers", "worlds"].includes(page) ? ib("layout", grid ? "layout-list" : "layout-grid", "Изменить вид") : ""}</div><div id="results">${results()}</div>`
   );
+}
+let dismissedStatus = "",
+  statusTimer;
+function sessionStatus() {
+  let box = $("#session-status");
+  if (!box) {
+    box = document.createElement("section");
+    box.id = "session-status";
+    box.setAttribute("role", "status");
+    $("#stage").prepend(box);
+  }
+  const c = state.client,
+    running = state.running;
+  const phase = state.stopping
+    ? "stop"
+    : !running
+      ? state.failed
+        ? "failed"
+        : ""
+      : !state.ready
+        ? "loading"
+        : c.phase || "ready";
+  const key = c.serial + "-" + phase;
+  if (!phase || dismissedStatus === key) {
+    box.hidden = true;
+    return;
+  }
+  const messages = {
+    loading: c.loading,
+    stop: "Сохраняем мир и останавливаем сервер",
+    failed: "Не удалось запустить сервер",
+    waiting: "Проверяем локальное подключение",
+    preparing: "Сервер готов. Проверяем сборку",
+    launching: "Запускаем Minecraft и подключаемся к серверу",
+    joined: "Вы вошли на сервер",
+    ready: "Сервер готов к игре",
+    error: "Сервер работает. Вход в Minecraft не подтверждён",
+  };
+  const error = phase === "error" || phase === "failed";
+  const done = phase === "ready" || phase === "joined";
+  const sub = phase === "error" ? c.error : [local().title, c.detail].filter(Boolean).join(" · ");
+  const actions =
+    phase === "error"
+      ? btn("address:0", ic("copy", 15) + "Адрес", "soft small") + btn("retryGame", "Повторить", "soft small")
+      : done
+        ? ""
+        : btn("manage:4", ic("monitor", 15) + "Консоль", "soft small");
+  if (box.dataset.key !== key || box.hidden) {
+    clearTimeout(statusTimer);
+    box.dataset.key = key;
+    if (done)
+      statusTimer = setTimeout(() => {
+        if (box.dataset.key === key) {
+          dismissedStatus = key;
+          box.hidden = true;
+        }
+      }, 6500);
+  }
+  box.hidden = false;
+  box.className = error ? "problem" : done ? "complete" : "pending";
+  const content = `${ic(error ? "info" : done ? "check" : "loader-circle", 19)}<div class="grow"><b>${esc(messages[phase])}</b><small>${esc(sub)}</small></div>${actions}${error || done ? ib("dismissStatus", "x", "Скрыть") : ""}`;
+  if (box.dataset.content !== content) {
+    box.dataset.content = content;
+    box.innerHTML = content;
+  }
 }
 function render(animate = false) {
   const input = document.activeElement,
@@ -317,6 +382,7 @@ function render(animate = false) {
     friendScroll = $(".f-scroll")?.scrollTop || 0;
   rail();
   sidebar();
+  sessionStatus();
   const previousLog = $("#server-log"),
     logPos =
       previousLog && previousLog.scrollHeight - previousLog.clientHeight - previousLog.scrollTop > 20
@@ -333,7 +399,7 @@ function render(animate = false) {
   if (keep)
     for (const [id, val] of inputs) {
       const field = $("#" + id);
-      if (!field || field.disabled) continue;
+      if (!field || field.disabled || ["active-world", "active-pack", "mod-search"].includes(id)) continue;
       if (field.type === "checkbox") field.checked = val;
       else if (field.tagName !== "SELECT" || [...field.options].some((o) => o.value === val))
         field.value = val;
@@ -344,7 +410,9 @@ function render(animate = false) {
   $(".f-scroll").scrollTop = friendScroll;
   if (animate) animatePage();
   if (
-    ["msg", "filter", "player-name", "host-name", "server-command", "help-search"].includes(focusId) &&
+    ["msg", "filter", "player-name", "host-name", "server-command", "help-search", "mod-search"].includes(
+      focusId,
+    ) &&
     $("#" + focusId)
   ) {
     const el = $("#" + focusId);
@@ -522,7 +590,7 @@ function worldView(id, part = 0) {
         `<p class="copy">Описание передал хост. Список модов по сети не передаётся.</p>`
       : pair("Загрузчик", "Forge 47.4.32") +
         w.mods.map((name) => `<div class="modfile">${ic("package", 16)}${esc(name)}</div>`).join("") +
-        (id === state.active ? buttons(btn("manage:2", "Управление модами", "soft")) : "");
+        (id === state.active ? buttons(btn("worldMods", "Моды этого мира", "soft")) : "");
   if (part === 2)
     detail = remote
       ? pair("Игроки", w.online + " / " + w.max) + personRow(id, true)
@@ -533,14 +601,44 @@ function worldView(id, part = 0) {
     `<div class="sheet-art">${desktopArt(w, "banner")}${ib("close", "x", "Закрыть", "glass")}</div><div class="sheet-body"><div class="line"><span class="chip">${playing ? '<i class="live"></i>' + (remote ? "В сети" : live()) : ic("hard-drive", 14) + "На ПК"}</span><span class="grow"></span>${star(w)}</div><h2>${esc(w.title)}</h2><p class="copy">${summary(w)}</p><div class="buttons">${controls}</div>${switcher(["Обзор", "Сборка", "Игроки"], part, "detail")}${detail}</div>`,
   );
 }
+let pendingStart;
+function confirmAccess(data) {
+  pendingStart = JSON.parse(data);
+  dialog(
+    "allowNick",
+    heading(
+      "Добавить ник в белый список?",
+      `Для входа в мир «${esc(world(pendingStart.id).title)}» нужно разрешить доступ игроку ${esc(pendingStart.nick)}. Запись останется в белом списке этого мира.`,
+    ) +
+      buttons(
+        btn("launch:" + pendingStart.id, "Назад", "quiet") +
+          btn("allowNick", "Добавить и запустить", "primary"),
+      ),
+  );
+}
 function launch(id) {
   if (state.busy || state.running) return toast(state.busy || "Сначала завершите текущую сессию.");
+  const w = world(id);
+  const nick =
+    state.prefs.gameNick || (/^[A-Za-z0-9_]{3,16}$/.test(state.prefs.nick) ? state.prefs.nick : "");
   dialog(
     "launch",
     heading(
       "Запуск · " + esc(world(id).title),
       "Сервер останется скрытым в каталоге, пока вы сами не измените видимость.",
     ) +
+      (packs().length
+        ? `<label class="caption">После запуска сервера<select id="game-profile">
+        <option value="">Только сервер</option>
+        ${packs()
+          .map(
+            (p) =>
+              `<option value="${p.id}" ${w.client === p.id ? "selected" : ""}>Играть · ${esc(p.title)}</option>`,
+          )
+          .join("")}</select></label>
+        <div id="game-login" ${w.client ? "" : "hidden"}>${input("Игровой ник", "game-nick", nick, 16, 'placeholder="Ник в Minecraft"')}
+        <p class="copy">Панель дождётся готовности сервера и подключит вас по нику к 127.0.0.1:25565. Если сборка новая, сначала откройте её в TLauncher, пройдите начальную настройку Minecraft и закройте игру.</p></div>`
+        : note("Для автоматического входа сначала добавьте сборку в разделе «Управление».")) +
       link("start:" + id + ":0", "hard-drive", "Только на ПК", "Локальный мир без туннеля") +
       link("start:" + id + ":1", "users-round", "Для друзей", "Создать адрес e4mc с белым списком"),
   );
@@ -719,6 +817,10 @@ function act(action, el) {
     case "drive":
       return submit("drive");
     case "manage":
+      if (+id === 2) {
+        packPane = 0;
+        modQuery = "";
+      }
       return submit("manage", { id: +id });
     case "fav":
       return send("favorite", { id });
@@ -728,8 +830,20 @@ function act(action, el) {
       return worldView(sheet, +id);
     case "launch":
       return launch(id);
-    case "start":
-      return submit("start", { id, public: mid === "1" });
+    case "start": {
+      const client = $("#game-profile")?.value || "",
+        nick = $("#game-nick")?.value.trim();
+      if (client && !/^[A-Za-z0-9_]{3,16}$/.test(nick || ""))
+        return toast("Ник Minecraft должен содержать 3–16 латинских букв, цифр или знаков _.");
+      return submit("start", { id, public: mid === "1", client, nick });
+    }
+    case "allowNick":
+      return submit("start", { ...pendingStart, allowNick: true });
+    case "retryGame":
+      return send("retryGame");
+    case "dismissStatus":
+      dismissedStatus = $("#session-status").dataset.key;
+      return sessionStatus();
     case "stop":
       return dialog(
         "stop",
@@ -843,6 +957,9 @@ document.addEventListener("click", (ev) => {
     document.body.classList.remove("show-nav", "show-friends");
   }
 });
+document.addEventListener("change", (e) => {
+  if (e.target.id === "game-profile") $("#game-login").hidden = !e.target.value;
+});
 document.addEventListener("input", (e) => {
   if (e.target.id === "filter") {
     filter = e.target.value;
@@ -903,6 +1020,7 @@ function receive(data) {
   }
   const redraw = () => {
     document.documentElement.classList.toggle("dark", state.prefs.dark);
+    editorRoute(routed, prev);
     render(routed);
     if (modal === "new" && $("#source")?.value.startsWith("pack:")) updatePackAction();
     if (modal === "network") network();
@@ -932,5 +1050,7 @@ new QWebChannel(qt.webChannelTransport, (channel) => {
   bridge.coverChosen.connect(chooseCover);
   bridge.packChoices.connect(showChoices);
   bridge.packReady.connect(showPreview);
+  bridge.zipReady.connect(zipDialog);
+  bridge.allowNick.connect(confirmAccess);
   send("init");
 });

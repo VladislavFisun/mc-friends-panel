@@ -410,6 +410,9 @@ class Panel(QWidget, Interface, Training):
         ]
 
     def reload_mods(self):
+        if not self.demo and self.manager.world != str(files.SERVER.resolve()):
+            self.manager.load_selection()
+            self.manager.status.hide()
         jars = (
             ["MoreTrees.jar", "ServerTools.jar"] if self.demo else [p.name for p in files.common_jars()]
         )
@@ -524,6 +527,8 @@ class Panel(QWidget, Interface, Training):
 
     def process_line(self, data):
         self.note(data)
+        if self.desktop:
+            self.desktop.client.line(data)
         if self.network:
             self.network.from_console(data)
         if "ThreadedAnvilChunkStorage: All dimensions are saved" in data:
@@ -596,6 +601,8 @@ class Panel(QWidget, Interface, Training):
                 self.pending.discard(i)
                 fields = msg.split("  •  ")
                 self.results[i] = "Доступен  ·  " + fields[-1] if ok else "Нет ответа"
+                if not i and self.desktop:
+                    self.desktop.client.ping(ok)
                 if not i and ok and len(fields) > 1:
                     self.players_text = fields[1]
                 self.note(("Интернет  •  " if i else "На ПК  •  ") + msg)

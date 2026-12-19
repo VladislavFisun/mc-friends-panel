@@ -115,6 +115,10 @@
 }
 .pack-row {
   gap: 12px;
+  flex-wrap: wrap;
+}
+.pack-row .session-main {
+  min-width: 190px;
 }
 .pack-icon {
   display: grid;
@@ -340,6 +344,87 @@
 .admin-body .text-field:focus {
   border-color: var(--forest);
   outline: 2px solid var(--shine);
+}
+.context-box {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px 20px;
+  margin-bottom: 18px;
+}
+.context-heading,
+.world-picker,
+.zip-file {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  color: var(--ink);
+}
+.context-heading > svg,
+.zip-file > svg {
+  color: var(--forest);
+}
+.context-heading {
+  margin-bottom: 14px;
+}
+.context-box .action-row {
+  margin-bottom: 0;
+}
+.context-box .context-path {
+  display: block;
+  margin-top: 7px;
+  color: var(--muted);
+}
+.world-picker {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+}
+.world-picker label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.world-picker select {
+  display: block;
+  border: none;
+  outline-offset: 3px;
+  color: var(--ink);
+  background: var(--paper);
+  cursor: pointer;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 635;
+  margin-left: -4px;
+  max-width: 100%;
+}
+.share-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+  margin: 15px 0;
+}
+.share-steps > div,
+.zip-file {
+  background: var(--rail);
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.share-steps b {
+  color: var(--forest);
+  font-size: 13px;
+}
+.share-steps p {
+  margin: 7px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--sub);
+}
+.editor-rows {
+  margin-top: 14px;
+}
+.editor-rows .admin-note {
+  padding: 0 15px;
 }
 .command-form {
   margin: 15px 0;

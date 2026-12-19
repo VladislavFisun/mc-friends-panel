@@ -8,9 +8,11 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 import desktop_packs
 import files
+import game_client
 import tl_profile
 from desktop_state import Library
 from panel import Panel, QApplication, Qt
@@ -75,6 +77,65 @@ class LibraryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tl_profile.save(root / "mods", "")
             self.assertEqual(tl_profile.settings(), (str(root), ""))
+
+    def test_quick_play_uses_profile_files_and_local_server(self):
+        root = self.server / "Моя игра"
+        profile = root / "versions/Forge Test"
+        (profile / "mods").mkdir(parents=True)
+        (profile / "natives").mkdir()
+        (profile / "Forge Test.jar").touch()
+        (root / "assets/indexes").mkdir(parents=True)
+        (root / "assets/indexes/5.json").touch()
+        libs = root / "libraries"
+        forge = libs / "net/minecraftforge/forge/1.20.1-47.4.32"
+        forge.mkdir(parents=True)
+        for side in ("client", "universal"):
+            (forge / f"forge-1.20.1-47.4.32-{side}.jar").touch()
+        entries = []
+        for i, module in enumerate(game_client.MODULES):
+            name = module + ".jar"
+            (libs / name).touch()
+            entries.append(
+                dict(
+                    name="group:" + module + ":1",
+                    artifact={"path": ("libraries/" if i % 2 else "") + name},
+                )
+            )
+        entries.append(
+            dict(name="mac:only:1", rules=[dict(action="allow", os=dict(name="osx"))])
+        )
+        args = [
+            "--launchTarget",
+            "forgeclient",
+            "--fml.forgeVersion",
+            "47.4.32",
+            "--fml.mcVersion",
+            "1.20.1",
+            "--fml.mcpVersion",
+            game_client.MCP,
+            "--quickPlayMultiplayer",
+            "elsewhere.invalid:25565",
+        ]
+        descriptor = dict(
+            mainClass=game_client.MAIN,
+            arguments={"game": [dict(values=[a]) for a in args]},
+            libraries=entries,
+            assetIndex={"id": "5"},
+        )
+        (profile / "Forge Test.json").write_text(json.dumps(descriptor))
+        with (
+            patch.object(tl_profile, "hash_file", return_value=tl_profile.CLIENT),
+            patch.object(files, "JAVA", profile / "Forge Test.jar"),
+        ):
+            cmd = game_client.arguments(profile, "Lime")
+            self.assertEqual(cmd[cmd.index("--gameDir") + 1], str(profile))
+            self.assertEqual(cmd[cmd.index("--username") + 1], "Lime")
+            self.assertEqual(cmd[-2:], ["--quickPlayMultiplayer", "127.0.0.1:25565"])
+            self.assertNotIn("elsewhere.invalid:25565", cmd)
+            with self.assertRaises(ValueError):
+                game_client.library_paths(
+                    [dict(name="mod:test:1", artifact={"path": "../wrong.jar"})], libs
+                )
 
     def test_persistent_local_cover(self):
         self.assertEqual(self.lib.describe("main")["art"], 0)
@@ -153,7 +214,12 @@ class LibraryTests(unittest.TestCase):
         world = other.create("main", "Сервер", 0, False, selection)
         other.refresh()
         other.rename(world, "Новый", 0)
+        self.assertEqual(other.client_for(world), key)
+        self.assertEqual(
+            Library(self.server, other.home).describe(world)["client"], key
+        )
         other.remove_pack(key)
+        self.assertEqual(other.client_for(world), "")
         last = Library(self.server, other.home)
         self.assertFalse(last.prefs["packs"])
         self.assertEqual(last.describe(world)["pack"], profile.name)
@@ -189,6 +255,45 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(list(self.lib.home.iterdir()), [self.lib.path])
         profile.rename(profile.with_name("Перенесено"))
         self.lib.remove_pack(key)
+
+    def test_persistent_pack_choices_and_private_zip(self):
+        profile, key, selection = self.pack_fixture()
+        other = profile.parent / "Другая"
+        (other / "mods").mkdir(parents=True)
+        name = "items%2B1.0.jar"
+        (other / "mods" / name).write_bytes(jar("other", "2"))
+        second = self.lib.add_pack(other.parent, other.name)
+        self.lib.choose_mod(key, "server", name, False)
+        self.lib.choose_mod(key, "friend", name, True)
+        self.lib.choose_mod(second, "friend", name, False)
+        after = Library(self.server, self.lib.home)
+        rules = after.prefs["packChoices"]
+        self.assertFalse(rules[key]["server"][name])
+        self.assertTrue(rules[key]["friend"][name])
+        self.assertFalse(rules[second]["friend"][name])
+        self.assertEqual(after.prefs["activePack"], second)
+        for bad in ("../items.jar", "missing.jar"):
+            with self.assertRaises(ValueError):
+                after.choose_mod(key, "server", bad, True)
+            with self.assertRaises(ValueError):
+                desktop_packs.editable_file(profile, bad)
+        with patch.object(files, "OUT", self.server.parent / "share"):
+            path = desktop_packs.export_profile(profile, selection)
+            with ZipFile(path) as archive:
+                self.assertEqual(
+                    set(archive.namelist()), {"mods/", "mods/" + name, "README.txt"}
+                )
+                self.assertEqual(
+                    archive.read("mods/" + name), (profile / "mods" / name).read_bytes()
+                )
+                self.assertIn(
+                    "Прямое подключение", archive.read("README.txt").decode("utf-8-sig")
+                )
+            with self.assertRaises(ValueError):
+                desktop_packs.export_profile(profile, {**selection, "mods": []})
+        after.remove_pack(second)
+        self.assertEqual(after.prefs["activePack"], key)
+        self.assertNotIn(second, after.prefs["packChoices"])
 
     def test_guest_access_does_not_transfer(self):
         guest = '[{"name":"Guest"}]'
@@ -302,6 +407,175 @@ class DesktopTests(unittest.TestCase):
                 finally:
                     panel.close()
                     panel.deleteLater()
+                    app.processEvents()
+                    self.wait()
+
+    def test_auto_game_waits_for_local_ping_and_rejects_stale_starts(self):
+        from PySide6.QtCore import QObject
+        from desktop_client import ClientSession
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "versions/Demo"
+            (game / "mods").mkdir(parents=True)
+            server = root / "server"
+            server.mkdir()
+            (server / "server.properties").write_text(
+                "online-mode=false\nwhite-list=true"
+            )
+            (server / "whitelist.json").write_text("[]")
+            ui = QObject()
+            ui.library = Library(server, root / "home")
+            key = ui.library.add_pack(game.parent, game.name)
+            ui.sync = Mock()
+            ui.allowNick = Mock()
+            ui.notice = Mock()
+            ui.p = Mock(running=True, ready=False, stopping=False, in_cloud=False)
+            proc = ui.p.proc
+            proc.poll.return_value = None
+            session = ClientSession(ui)
+            data = dict(id="main", client=key, nick="Lime")
+            self.assertFalse(session.plan("main", data))
+            ui.allowNick.emit.assert_called_once()
+            self.assertEqual((server / "whitelist.json").read_text(), "[]")
+            self.assertTrue(session.plan("main", dict(**data, allowNick=True)))
+            self.assertEqual(ui.library.client_for("main"), key)
+            session.server = proc
+            with (
+                patch("game_client.prepare", return_value=["java"]) as prepare,
+                patch("game_client.launch") as launch,
+            ):
+                session.ping(True)
+                prepare.assert_not_called()
+                session.line("Preparing spawn area: 48%")
+                self.assertIn("48%", session.loading)
+                ui.p.ready = True
+                session.ping(True)
+                session.ping(True)
+                self.wait(180)
+                prepare.assert_called_once_with(game, "Lime")
+                launch.assert_called_once()
+                launch.return_value.poll.return_value = None
+                session.line(
+                    "[Server thread/INFO] [minecraft/MinecraftServer]: Lime joined the game"
+                )
+                self.assertEqual(session.snapshot()["phase"], "joined")
+                session.reset()
+                session.plan("main", data)
+                session.server = proc
+                session.ping(True)
+                session.reset()
+                self.wait(150)
+                launch.assert_called_once()
+                self.assertTrue(session.plan("main", dict(client="")))
+                self.assertEqual(ui.library.client_for("main"), "")
+                session.server = proc
+                session.ping(True)
+                self.wait(100)
+                launch.assert_called_once()
+            ui.deleteLater()
+            app.processEvents()
+
+    def test_manage_assembly_without_switching_world_and_send_zip(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = Library(Path.cwd() / "server", root / "library")
+            lib.rename("main", "Test", 0)
+            folder = root / "versions"
+            for name in ("Alpine", "Forest"):
+                mods = folder / name / "mods"
+                mods.mkdir(parents=True)
+                (mods / "shared.jar").write_bytes(jar(name.lower(), "1"))
+                (mods / "oculus.jar").write_bytes(jar("oculus", "1"))
+            a, b = [lib.add_pack(folder, title) for title in ("Alpine", "Forest")]
+            with (
+                patch.object(desktop, "Library", return_value=lib),
+                patch.object(files, "OUT", root / "share"),
+            ):
+                self.w = w = Panel(desktop=True, auto_network=False)
+                w.setAttribute(Qt.WA_DontShowOnScreen, True)
+                w.resize(1240, 880)
+                w.show()
+                old_profile = w.manager.path
+                old_server = files.SERVER
+                try:
+                    for _ in range(80):
+                        self.wait()
+                        if self.js("!!document.querySelector('.hero')"):
+                            break
+                    self.js("act('manage:0')")
+                    self.wait(180)
+                    self.assertEqual(
+                        self.js("$('#active-world').selectedOptions[0].textContent"),
+                        "Test",
+                    )
+                    self.assertEqual(self.js("$('#active-pack').value"), b)
+                    self.js(
+                        f"$('#active-pack').value='{a}';$('#active-pack').dispatchEvent(new Event('change',{{bubbles:true}}))"
+                    )
+                    self.wait(140)
+                    self.js("$('#page [data-a^=editPack]').click()")
+                    self.wait(240)
+                    self.assertEqual(self.js("$('#active-pack').value"), a)
+                    self.assertNotIn("Test", self.js("$('#page').innerText"))
+                    self.js("act('packTab:1');$('[data-choice=\"1\"]').click()")
+                    self.wait(200)
+                    self.assertFalse(
+                        lib.prefs["packChoices"][a]["server"]["shared.jar"]
+                    )
+                    self.js("act('packNew:'+selectedPack().id)")
+                    self.wait(180)
+                    self.assertFalse(self.js("!!$('[data-pack-mod]:checked')"))
+                    self.js("act('close');act('packTab:2')")
+                    self.wait(180)
+                    self.assertTrue(self.js("!!$('[data-choice=\"1\"]:checked')"))
+                    self.assertEqual(self.js("$$('.share-steps > div').length"), 3)
+                    self.js("$('[data-a=packZip]').click()")
+                    for _ in range(50):
+                        self.wait()
+                        if self.js("modal==='zipReady'"):
+                            break
+                    self.assertEqual(self.js("modal"), "zipReady")
+                    with ZipFile(next((root / "share").glob("*.zip"))) as archive:
+                        self.assertEqual(
+                            archive.read("mods/shared.jar"),
+                            (folder / "Alpine/mods/shared.jar").read_bytes(),
+                        )
+                        self.assertNotIn("mods/oculus.jar", archive.namelist())
+                    with patch("desktop.QGuiApplication") as gui:
+                        self.js("act('zipCopy')")
+                        self.wait(120)
+                        mime = gui.clipboard.return_value.setMimeData.call_args.args[0]
+                        self.assertEqual(
+                            Path(mime.urls()[0].toLocalFile()),
+                            next((root / "share").glob("*.zip")),
+                        )
+                    with patch.object(w, "copy") as copy:
+                        self.js("act('zipInstruction')")
+                        self.wait(120)
+                        copy.assert_called_once()
+                    self.js("act('close');act('packTab:0')")
+                    self.wait(200)
+                    with patch("modsync.minecraft_open", return_value=False):
+                        self.js("act('gameToggle:1')")
+                        self.wait(300)
+                    self.assertTrue(
+                        (folder / "Alpine/mods/shared.jar.disabled").is_file()
+                    )
+                    self.assertTrue((folder / "Forest/mods/shared.jar").is_file())
+                    self.js("go('packs');$$('#page [data-a^=editPack]')[1].click()")
+                    self.wait(220)
+                    self.js("act('packTab:1')")
+                    self.assertEqual(self.js("$('#active-pack').value"), b)
+                    self.assertTrue(self.js("!!$('[data-choice=\"1\"]:checked')"))
+                    self.assertEqual(w.manager.path, old_profile)
+                    self.assertEqual(files.SERVER, old_server)
+                    self.assertEqual(lib.prefs["active"], "main")
+                finally:
+                    w.close()
+                    w.deleteLater()
                     app.processEvents()
                     self.wait()
 
@@ -464,6 +738,10 @@ class DesktopTests(unittest.TestCase):
                             f"manage:{index}",
                         )
                         if index == 2:
+                            self.assertFalse(self.js("!!$('[data-jar]')"))
+                            self.assertTrue(self.js("!!$('#page [data-a=addPack]')"))
+                            self.js("act('worldMods')")
+                            self.wait(180)
                             with (
                                 patch(
                                     "files.common_jars", return_value=[Path("mod.jar")]

@@ -4,8 +4,10 @@ import hashlib
 import json
 import re
 import shutil
+import uuid
 from pathlib import Path
 
+import files
 import modsync
 from tox_social import check
 
@@ -56,14 +58,16 @@ def profiles(folder):
     )
 
 
-def jars(profile):
+def jars(profile, *, disabled=False):
     folder = modsync.plain(modsync.plain(profile) / "mods")
     check(folder.is_dir(), "Папка mods не найдена. Проверьте путь к сборке.")
     return sorted(
         (
             f
             for f in folder.iterdir()
-            if f.suffix.lower() == ".jar" and f.is_file() and not f.is_symlink()
+            if f.name.lower().endswith(".jar.disabled" if disabled else ".jar")
+            and f.is_file()
+            and not f.is_symlink()
         ),
         key=lambda f: f.name.casefold(),
     )
@@ -125,10 +129,33 @@ def preview(profile):
         error=compatibility(profile),
         revision=revision(paths),
         mods=[describe_mod(f) for f in paths],
+        disabled=[path.name for path in jars(profile, disabled=True)],
+        managed=list(managed_files(profile)),
     )
 
 
-def install(profile, selection, target):
+def managed_files(profile):
+    manifest = profile / ".fkae/installed.json"
+    if not manifest.is_file():
+        return {}
+    data = json.loads(manifest.read_text("utf8"))
+    check(
+        isinstance(data, dict) and isinstance(data.get("files"), dict),
+        "Не удалось прочитать список общих модов.",
+    )
+    return data["files"]
+
+
+def editable_file(profile, name):
+    allowed = jars(profile) + jars(profile, disabled=True)
+    path = next((f for f in allowed if f.name == name), None)
+    check(path is not None, "Мод не найден. Обновите список.")
+    original = name[:-9] if name.lower().endswith(".disabled") else name
+    check(original not in managed_files(profile), "Общим модом управляет F.K.A.E-Sync.")
+    return path
+
+
+def selected_files(profile, selection):
     error = compatibility(profile)
     check(not error, error)
     paths = jars(profile)
@@ -143,8 +170,25 @@ def install(profile, selection, target):
         and len(chosen) == len(set(chosen)),
         "Проверьте выбор модов.",
     )
-    for i in chosen:
-        path = paths[i]
+    chosen_paths = [paths[i] for i in chosen]
+    for path in chosen_paths:
         check(not path.name.lower().startswith("e4mc"), "Мод e4mc уже есть на сервере.")
+    return chosen_paths
+
+
+def install(profile, selection, target):
+    for path in selected_files(profile, selection):
         shutil.copy2(modsync.plain(path), target / path.name)
     modsync.inspect_mods(list(target.glob("*.jar")), "SERVER")
+
+
+def export_zip(title, paths):
+    check(paths, "Отметьте хотя бы один мод для друга.")
+    modsync.inspect_mods(paths, "CLIENT")
+    title = re.sub(r"[^\w .+-]", "_", title)[:52].strip(" .")
+    target = files.OUT / f"FKAE-{title}-{uuid.uuid4().hex[:8]}.zip"
+    return files.write_mod_zip(paths, target)
+
+
+def export_profile(profile, selection):
+    return export_zip(profile.name, selected_files(profile, selection))

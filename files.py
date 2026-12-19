@@ -27,8 +27,8 @@ def offline_profile(name):
     return {'uuid': str(uuid.UUID(bytes=key, version=3)), 'name': name}
 
 
-def offline_whitelist(name, add):
-    path = SERVER / 'whitelist.json'
+def offline_whitelist(name, add, server=None):
+    path = (server or SERVER) / 'whitelist.json'
     profiles = json.loads(path.read_text('utf8'))
     kept = [p for p in profiles if p['name'].lower() != name.lower()]
     if add:
@@ -136,26 +136,37 @@ def shader_pack(jars):
     return target
 
 
+FRIEND_STEPS = (
+    "1. В лаунчере создай отдельный профиль Minecraft Java 1.20.1 с Forge 47.4.32 и Java 17. "
+    "Запусти его один раз и закрой игру.\r\n"
+    "2. Открой папку этого профиля. Распакуй ZIP и скопируй файлы .jar из папки mods "
+    "в пустую папку mods профиля. Не вкладывай mods в mods. Старые моды сохрани отдельно.\r\n"
+    "3. Запусти этот профиль и сообщи мне свой игровой ник для белого списка.\r\n"
+    "4. Получи у меня актуальный адрес сервера и введи его в «Сетевая игра → Прямое подключение»."
+)
+
+
 def pack(jars):
-    OUT.mkdir(exist_ok=True)
-    target = OUT / f'Friends-Forge-{VERSION}.zip'
-    temp = target.with_suffix('.tmp')
     allowed = set(common_jars())
+    if any(f not in allowed for f in jars):
+        raise ValueError("Проверьте выбранные серверные моды.")
+    return write_mod_zip(jars, OUT / f'Friends-Forge-{VERSION}.zip')
+
+
+def write_mod_zip(jars, target):
+    target.parent.mkdir(exist_ok=True, parents=True)
+    temp = target.with_suffix('.tmp')
     try:
         with ZipFile(temp, 'w') as z:
             z.mkdir('mods/')
             for f in jars:
-                if f not in allowed or not zipfile.is_zipfile(f):
+                if (f.is_symlink() or f.name.lower().startswith('e4mc')
+                        or f.suffix.lower() != '.jar' or not zipfile.is_zipfile(f)):
                     raise ValueError(f'Проверьте файл {f.name}')
                 z.write(f, 'mods/' + f.name)
             info = ('Minecraft Java 1.20.1  /  Forge 47.4.32  /  Java 17\r\n'
                     'https://files.minecraftforge.net/net/minecraftforge/forge/index_1.20.1.html\r\n\r\n'
-                    '1. В лаунчере выберите Forge этой версии и отдельную папку игры.\r\n'
-                    '2. Закройте игру. Сохраните старые моды отдельно. Перенесите папку mods из архива '
-                    'в эту папку игры. Мод e4mc игрокам не нужен.\r\n'
-                    '3. Сообщите свой ник хозяину. Дождитесь добавления в белый список.\r\n'
-                    '4. Откройте Сетевая игра → Прямое подключение. Введите свежий адрес от хозяина.\r\n'
-                    'После нового запуска сервера адрес меняется.\r\n\r\n'
+                    f'{FRIEND_STEPS}\r\n\r\n'
                     f'Общих модов: {len(jars)}\r\n' + '\r\n'.join(f.name for f in jars))
             z.writestr('README.txt', info.encode('utf-8-sig'))
         temp.replace(target)

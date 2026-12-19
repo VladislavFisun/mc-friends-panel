@@ -35,6 +35,8 @@ class Management:
         self.p = panel
         self.index = None
         self.revision = 0
+        self.world_mods = False
+        self.pack_revision = 0
 
     def versions(self):
         return dict(
@@ -63,6 +65,9 @@ class Management:
         if self.index == 1:
             data.update(names=p.names, error=p.roster_error)
         elif self.index == 2:
+            data.update(worldMods=self.world_mods, packRevision=self.pack_revision)
+            if not self.world_mods:
+                return data
             m = p.manager
             data.update(
                 tab=m.tabs.currentIndex(),
@@ -168,6 +173,7 @@ class Management:
                 selected(p.people, value)
                 click({"remove": p.remove, "copy": p.copy_nick}[action])
         elif self.index == 2:
+            check(self.world_mods, "Откройте настройки установленного сервера.")
             self.mod_action(action, value, data)
         elif self.index == 3:
             if action == "backup":

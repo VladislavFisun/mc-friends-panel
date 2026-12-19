@@ -91,8 +91,14 @@ class Library:
             "mainTitle": "Мой мир",
             "mainArt": 0,
             "packs": {},
+            "activePack": "",
+            "packChoices": {},
+            "gameProfiles": {},
+            "gameNick": "",
         }
         self.prefs.update(load(self.path, {}))
+        if self.prefs["activePack"] not in self.prefs["packs"]:
+            self.prefs["activePack"] = next(iter(self.prefs["packs"]), "")
         if not self.valid_art(self.prefs["mainArt"]):
             self.prefs["mainArt"] = 0
         self.worlds = {}
@@ -179,7 +185,7 @@ class Library:
         profile = folder / name
         check(not self.pack_id(profile), "Сборка уже добавлена.")
         key = uuid.uuid4().hex
-        self.save(packs={**self.prefs["packs"], key: str(profile)})
+        self.save(packs={**self.prefs["packs"], key: str(profile)}, activePack=key)
         return key
 
     def pack(self, key):
@@ -188,7 +194,31 @@ class Library:
 
     def remove_pack(self, key):
         self.pack(key)
-        self.save(packs={k: v for k, v in self.prefs["packs"].items() if k != key})
+        packs = {k: v for k, v in self.prefs["packs"].items() if k != key}
+        choices = {k: v for k, v in self.prefs["packChoices"].items() if k != key}
+        active = self.prefs["activePack"]
+        self.save(
+            packs=packs,
+            packChoices=choices,
+            activePack=active if active in packs else next(iter(packs), ""),
+        )
+
+    def choose_mod(self, key, role, name, checked):
+        check(
+            role in ("server", "friend") and type(checked) is bool,
+            "Выберите назначение мода.",
+        )
+        paths = desktop_packs.jars(self.pack(key))
+        check(
+            any(
+                f.name == name and not f.name.lower().startswith("e4mc") for f in paths
+            ),
+            "Список модов изменился. Обновите сборку.",
+        )
+        choices = self.prefs["packChoices"]
+        rules = choices.get(key, {})
+        values = {**rules.get(role, {}), name: checked}
+        self.save(packChoices={**choices, key: {**rules, role: values}})
 
     def refresh(self):
         self.worlds = {
@@ -209,6 +239,8 @@ class Library:
                 }
                 if item.get("pack"):
                     self.worlds[folder.name]["pack"] = item["pack"]
+                if item.get("packId"):
+                    self.worlds[folder.name]["packId"] = item["packId"]
         if self.prefs["active"] not in self.worlds:
             self.prefs["active"] = "main"
 
@@ -222,9 +254,21 @@ class Library:
         return dict(
             self.worlds[key],
             id=key,
+            client=self.client_for(key),
             mods=mods,
             saved=(server / "world/level.dat").is_file(),
         )
+
+    def client_for(self, key):
+        chosen = self.prefs["gameProfiles"].get(key, self.worlds[key].get("packId"))
+        if chosen is not None:
+            return chosen if chosen in self.prefs["packs"] else ""
+        # Older installations only recorded the profile name. Never guess between duplicates.
+        title = self.worlds[key].get("pack")
+        matches = [
+            k for k, path in self.prefs["packs"].items() if Path(path).name == title
+        ]
+        return matches[0] if len(matches) == 1 else ""
 
     def rename(self, key, title, art):
         self.server(key)
@@ -248,8 +292,10 @@ class Library:
         item = {"title": clean(title, 48), "art": art}
         if profile:
             item["pack"] = profile.name
+            item["packId"] = selection["id"]
         elif self.worlds[source].get("pack"):
             item["pack"] = self.worlds[source]["pack"]
+            item["packId"] = self.client_for(source)
         check(self.valid_art(art), "Выберите обложку из галереи.")
         check((server / "server.properties").is_file(), "Сначала установите Forge.")
         if clone:

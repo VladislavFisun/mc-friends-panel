@@ -25,11 +25,36 @@ from symbols_ui import icon
 from ui import box, card, label, row
 
 
+def add_jar(folder, src, local=True):
+    if local and ms.minecraft_open():
+        raise ValueError("Закройте Minecraft.")
+    ms.metadata(src)
+    dest = ms.plain(folder) / ms.filename(src.name)
+    if dest.exists() or dest.with_name(dest.name + ".disabled").exists():
+        raise ValueError("Файл уже есть. Сначала сохраните прежнюю версию отдельно.")
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        tmp = Path(temp) / "import.tmp"
+        shutil.copyfile(src, tmp)
+        tmp.rename(dest)
+    return "Добавлен " + dest.name
+
+
+def toggle_jar(f):
+    if ms.minecraft_open():
+        raise ValueError("Закройте Minecraft.")
+    name = f.name[:-9] if f.name.lower().endswith(".disabled") else f.name + ".disabled"
+    other = f.with_name(name)
+    if other.exists():
+        raise ValueError("Файл с таким именем уже есть. Сначала сохраните его отдельно.")
+    ms.plain(f).rename(other)
+    return "Изменения вступят в силу при следующем запуске Minecraft."
+
+
 class ModManager:
     def __init__(self, p, area):
         self.p = p
         self.path = pub.profile()
-        self.private = set(pub.load(pub.PROFILE).get("private", []))
+        self.load_selection()
         area.setSpacing(12)
         top = row(area)
         label(top, "Менеджер модов", "hero", 1)
@@ -124,6 +149,14 @@ class ModManager:
         self.tabs.addTab(widget, title)
         return box(widget, gap=10)
 
+    def load_selection(self):
+        self.world = str(files.SERVER.resolve())
+        prefs = pub.load(pub.PROFILE)
+        if files.SERVER == files.ROOT / "server":
+            self.private = set(prefs.get("private", []))
+        else:
+            self.private = set(prefs.get("worldPrivate", {}).get(self.world, []))
+
     def save_choice(self, item):
         if self.p.in_cloud:
             return
@@ -131,7 +164,11 @@ class ModManager:
             self.private.discard(item.text())
         else:
             self.private.add(item.text())
-        pub.preferences(private=sorted(self.private))
+        if files.SERVER == files.ROOT / "server":
+            pub.preferences(private=sorted(self.private))
+        else:
+            saved = pub.load(pub.PROFILE).get("worldPrivate", {})
+            pub.preferences(worldPrivate={**saved, self.world: sorted(self.private)})
 
     def refresh(self, *_):
         if self.p.building:
@@ -284,37 +321,12 @@ class ModManager:
             return
         folder = (self.path / "mods") if local else files.MODS
 
-        def copy():
-            if local and ms.minecraft_open():
-                raise ValueError("Закройте Minecraft.")
-            src = Path(name)
-            ms.metadata(src)
-            dest = ms.plain(folder) / ms.filename(src.name)
-            if dest.exists():
-                raise ValueError("Файл уже есть. Сначала сохраните прежнюю версию отдельно.")
-            with tempfile.TemporaryDirectory(dir=folder) as temp:
-                tmp = Path(temp) / "import.tmp"
-                shutil.copyfile(src, tmp)
-                tmp.rename(dest)
-            return "Добавлен " + dest.name
-
-        self.task("Проверяем файл…", copy)
+        self.task("Проверяем файл…", lambda: add_jar(folder, Path(name), local))
 
     def toggle_mod(self):
         f = self.path / "mods" / self.localmods.currentItem().data(Qt.UserRole)
 
-        def change():
-            if ms.minecraft_open():
-                raise ValueError("Закройте Minecraft.")
-            other = f.with_name(
-                f.name.removesuffix(".disabled")
-                if f.name.endswith(".disabled")
-                else f.name + ".disabled"
-            )
-            ms.plain(f).rename(other)
-            return "Изменения вступят в силу при следующем запуске Minecraft."
-
-        self.task("Переключаем личный мод…", change)
+        self.task("Переключаем личный мод…", lambda: toggle_jar(f))
 
     def set_shader(self):
         path = self.path / "config/oculus.properties"

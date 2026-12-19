@@ -92,6 +92,7 @@ function packRows() {
           "session-main",
           "Состав · " + p.path,
         )}
+      ${btn("editPack:" + p.id, ic("puzzle", 15) + "Управление модами", "soft small")}
       ${btn("packNew:" + p.id, "Создать сервер", "soft small")}
       ${btn("packRemove:" + p.id, ic("trash-2", 16) + "Удалить", "quiet remove-link", "Удалить сборку")}</div>`,
     )
@@ -117,7 +118,8 @@ function packInfo(id) {
       '<div id="pack-preview"></div>' +
       buttons(
         btn("packRemove:" + id, "Удалить сборку", "quiet remove-link") +
-          btn("packProfile:" + id, "Мой профиль", "soft small", "Выбрать в разделе «Мой профиль»") +
+          btn("editPack:" + id, "Управление модами", "soft small") +
+          btn("sharePack:" + id, "Отправить другу", "soft small") +
           btn("packNew:" + id, "Создать сервер", "primary small"),
       ),
     true,
@@ -139,6 +141,7 @@ function updatePackAction() {
 }
 function showPreview(data) {
   const result = JSON.parse(data);
+  if (typeof result.request === "string") return receiveEditor(result);
   const box = $("#pack-preview"),
     picking = modal === "new";
   if (!box || result.request !== packRequest || (!picking && modal !== "packInfo")) return;
@@ -151,7 +154,7 @@ function showPreview(data) {
       (mod, i) =>
         `<label class="setting-row">${
           selectable
-            ? `<input type="checkbox" data-pack-mod="${i}" ${mod.locked ? "disabled" : mod.hint ? "" : "checked"}>`
+            ? `<input type="checkbox" data-pack-mod="${i}" ${mod.locked ? "disabled" : packRule(result.id, "server", mod) ? "checked" : ""}>`
             : ic("package", 15)
         }<span class="grow">${esc(mod.name)}</span>${mod.hint ? `<small>${esc(mod.hint)}</small>` : ""}</label>`,
     )
@@ -257,10 +260,7 @@ function managePage() {
   let body;
   switch (index) {
     case 0:
-      body =
-        `<section class="summary-row">${desktopArt(local(), "thumb")}<div class="grow"><h2>${esc(local().title)}</h2><small>${summary(local())} · ${live()}</small></div>${btn((state.running ? "world:" : "launch:") + state.active, state.running ? "Управлять" : play + "Запустить", "primary small")}</section>` +
-        `<div class="settings-grid">${["Допуск игроков и белый список", "Сервер, профиль Forge и сборки", "Сохранить мир и найти архив", "Журнал и команды Forge", "Общий мир и версии", "Инструкции и поиск"].map((sub, i) => link("manage:" + (i + 1), adminTabs[i + 1][0], adminTabs[i + 1][1], sub)).join("")}</div>` +
-        pathButtons();
+      body = managementHome();
       break;
     case 1:
       body =
@@ -276,7 +276,7 @@ function managePage() {
         (!m.names.length ? note("Добавьте игровой ник, чтобы разрешить вход на сервер.") : "");
       break;
     case 2:
-      body = modsPage(m);
+      body = m.worldMods ? modsPage(m) : packEditor();
       break;
     case 3:
       body =
@@ -303,10 +303,13 @@ function managePage() {
       body = helpPage(m);
       break;
   }
+  if ([1, 3, 4].includes(index)) body = worldPicker() + body;
   return (
     head(
       "Управление",
-      index > 0 && index < 6 ? ib("manage:" + index, "refresh-cw", "Обновить", "soft") : "",
+      index > 0 && index < 6
+        ? ib(m.worldMods ? "worldMods" : "refreshAdmin:" + index, "refresh-cw", "Обновить", "soft")
+        : "",
     ) +
     tabs +
     `<div class="admin-body entry">${state.busy ? note(state.busy, "busy-note") : ""}${body}</div>`
@@ -316,7 +319,9 @@ const note = (value, c = "") => `<p class="copy admin-note ${c}">${esc(value)}</
 const fieldToggle = (id, title, checked) =>
   `<label class="admin-check"><input id="${id}" type="checkbox" ${checked ? "checked" : ""}>${title}</label>`;
 function modsPage(m) {
-  const top = `<div class="mod-nav">${switcher(["Сервер", "Мой профиль", "Для друзей"], m.tab, "modTab")}</div>`;
+  const top =
+    worldPicker() +
+    `<div class="mod-nav">${switcher(["Моды мира", "Игра на ПК", "Отправить другу"], m.tab, "modTab")}</div>`;
   const report = m.report ? note(m.report, "busy-note") : "";
   if (m.tab === 0) {
     const num = m.server.filter((v) => v.shared).length;
@@ -324,12 +329,14 @@ function modsPage(m) {
       top +
       `<div class="section-title"><div class="grow"><h2>Моды сервера</h2><small>${esc(local().title)} · Forge 1.20.1</small></div>${btn("folder:mods", ic("folder", 16) + "Папка", "soft small")}${toolBtn("import", "Добавить .jar", "plus", "primary small")}</div>` +
       report +
-      note("Выберите моды для игроков. Серверные моды, включая e4mc, остаются на этом ПК.") +
+      note(
+        "Здесь показаны файлы уже созданного мира. Галочка включает мод в архив для игроков. Если убрать её, мод продолжит работать на сервере. Для передачи откройте «Отправить другу».",
+      ) +
       `<div class="mod-table"><div class="mod-top"><span class="grow">Файл</span>Для игроков · ${num} из ${m.server.length}</div>
 ${m.server.map((item, i) => `<label class="setting-row">${ic("package", 18)}<span class="grow">${esc(item.name)}</span><input aria-label="Включить в сборку" type="checkbox" data-jar="${i}" ${item.shared ? "checked" : ""}></label>`).join("")}
 ${m.locked ? `<div class="setting-row">${ic("network", 18)}<span class="grow">${esc(m.locked)}</span><small>${ic("lock", 13)} Только сервер</small></div>` : ""}
 ${m.server.length || m.locked ? "" : note("Здесь появятся добавленные моды.")}</div>
-<div class="action-row">${toolBtn("inspect", "Проверить", "shield-check")}${toolBtn("modlist", "Копировать список", "copy")}${toolBtn("zip", "Собрать ZIP", "archive")}</div>` +
+<div class="action-row">${toolBtn("inspect", "Проверить", "shield-check")}${toolBtn("modlist", "Копировать список", "copy")}${btn("modTab:2", ic("send", 15) + "Отправить другу", "primary small")}</div>` +
       `<div class="setting-row publish-row"><div class="grow"><b>Обновления для друзей</b><small>${esc(m.release)}</small></div>${toolBtn("publish", "Опубликовать сборку", "cloud", "primary small")}</div>` +
       pathButtons()
     );
@@ -338,6 +345,9 @@ ${m.server.length || m.locked ? "" : note("Здесь появятся доба�
     return (
       top +
       report +
+      note(
+        "Выберите папку, из которой запускаете Minecraft. Здесь можно менять личные моды и шейдеры на своём ПК. Изменения не затрагивают мир. Для настройки сборки откройте раздел «Сборки».",
+      ) +
       pathButtons() +
       `<div class="section-title"><div class="grow"><h2>Профиль Forge</h2><small>${esc(m.profile)}</small></div>${toolBtn("choose", "Выбрать папку", "folder")}</div>` +
       (m.profiles.length
@@ -356,13 +366,19 @@ ${m.server.length || m.locked ? "" : note("Здесь появятся доба�
   return (
     top +
     report +
-    subtitle("Автообновление", "") +
+    subtitle("Отправить моды этого мира", "") +
+    note("Выберите файлы во вкладке «Моды мира». Для разовой передачи хватит ZIP и мессенджера.") +
+    friendSteps() +
+    `<div class="action-row">${m.server.some((item) => item.shared) ? btn("worldZip", ic("archive", 15) + "Собрать ZIP", "primary small") : btn("modTab:0", "Выбрать моды мира", "soft small")}${btn("zipInstruction", "Скопировать инструкцию", "soft small")}</div>` +
+    subtitle("Автообновление через Google Drive", "") +
     note(m.key) +
-    note("Передайте друзьям F.K.A.E-Sync.zip с клиентом для Windows и инструкцией.") +
+    note(
+      "Для постоянных обновлений опубликуйте список в «Моды мира». Передайте другу F.K.A.E-Sync.zip и инструкцию. Друг распаковывает архив, запускает FKAE-Sync.exe и выбирает отдельный профиль Forge. Канал обновлений общий для этого ПК.",
+    ) +
     `<div class="action-row">${toolBtn("bundle", "Показать ZIP", "folder")}${toolBtn("instruction", "Инструкция", "copy")}${toolBtn("link", "Ссылка на список", "link")}</div>` +
     subtitle("Разовая сборка", "") +
-    note("Соберите выбранные моды в ZIP или подготовьте профиль Modrinth с шейдерами.") +
-    `<div class="action-row">${toolBtn("zip", "Собрать ZIP", "archive")}${toolBtn("mrpack", "Собрать .mrpack", "package")}${btn("folder:share", "Открыть папку", "soft small")}</div>`
+    note("Для Modrinth App можно подготовить профиль с шейдерами.") +
+    `<div class="action-row">${toolBtn("mrpack", "Собрать .mrpack", "package")}${btn("folder:share", "Открыть папку", "soft small")}</div>`
   );
 }
 
@@ -470,8 +486,38 @@ function adminAction(op, id) {
       return wizard("new", state.active, id);
     case "packInfo":
       return packInfo(id);
-    case "packProfile":
-      return send("packProfile", { id });
+    case "refreshAdmin":
+      return send("manage", { id: +id });
+    case "worldMods":
+      closeModal();
+      return send("manage", { id: 2, worldMods: true });
+    case "worldZip":
+      return send("worldZip", { id: state.active });
+    case "zipInstruction":
+      return send("zipInstruction");
+    case "zipFolder":
+    case "zipCopy":
+      return send(op, { name: $("#overlay .dialog").dataset.archive });
+    case "editPack":
+    case "sharePack":
+      return openEditor(id, op === "sharePack" ? 2 : 0);
+    case "packTab":
+      packPane = +id;
+      modQuery = "";
+      return render(true);
+    case "packZip":
+      return send("packZip", {
+        id: editorData.id,
+        revision: editorData.revision,
+        mods: editorData.mods.flatMap((mod, i) => (packRule(editorData.id, "friend", mod) ? [i] : [])),
+      });
+    case "packJar":
+    case "packFolder":
+      return send(op, { id: editorData.id });
+    case "gameToggle": {
+      const { id: key, mods, disabled } = editorData;
+      return send("packToggle", { id: key, name: mods[+id]?.name || disabled[+id - mods.length] });
+    }
     case "packRemove":
       return removePack(id);
     case "packConfirm":
@@ -497,6 +543,20 @@ function adminAction(op, id) {
   }
 }
 document.addEventListener("change", (e) => {
+  if (e.target.id === "active-pack") {
+    modQuery = "";
+    return send("packManage", { id: e.target.value, overview: state.tools.index === 0 });
+  }
+  if (e.target.id === "active-world") return send("select", { id: e.target.value });
+  if (e.target.matches("[data-choice]")) {
+    const mod = editorData.mods[+e.target.dataset.choice];
+    return send("packChoice", {
+      id: editorData.id,
+      role: packPane === 1 ? "server" : "friend",
+      name: mod.name,
+      checked: e.target.checked,
+    });
+  }
   if (e.target.id === "source" && modal === "new") {
     const value = e.target.value;
     readPack(value.startsWith("pack:") ? value.slice(5) : "");
@@ -510,6 +570,10 @@ document.addEventListener("change", (e) => {
   }
 });
 document.addEventListener("input", (e) => {
+  if (e.target.id === "mod-search") {
+    modQuery = e.target.value;
+    $("#editor-rows").innerHTML = editorRows();
+  }
   if (e.target.id === "help-search") {
     helpQuery = e.target.value;
     $("#help-results").innerHTML = helpHits(state.tools);

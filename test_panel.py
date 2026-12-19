@@ -18,6 +18,36 @@ class PanelTests(unittest.TestCase):
         self.addCleanup(w.hide)
         return w
 
+    def test_world_mod_selection_is_independent_of_other_worlds(self):
+        import tempfile
+        from pathlib import Path
+
+        import files
+        import publish_mods
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("Test", "Other"):
+                mods = root / name / "mods"
+                mods.mkdir(parents=True)
+                (mods / "shared.jar").write_bytes(b"fixture")
+                (mods.parent / "server.properties").write_text("online-mode=false")
+                (mods.parent / "whitelist.json").write_text("[]")
+            with (
+                patch.object(publish_mods, "PROFILE", root / "prefs.json"),
+                patch.object(files, "SERVER", root / "Test"),
+                patch.object(files, "MODS", root / "Test/mods"),
+            ):
+                w = self.make_panel()
+                w.reload_mods()
+                w.jarlist.item(0).setCheckState(Qt.Unchecked)
+                self.assertEqual(w.selected(), [])
+                for world, expected in (("Other", ["shared.jar"]), ("Test", [])):
+                    files.SERVER = root / world
+                    files.MODS = files.SERVER / "mods"
+                    w.reload_mods()
+                    self.assertEqual(w.selected(), expected)
+
     def test_shader_bundle_and_shared_mods(self):
         import json
         import tempfile
