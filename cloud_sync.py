@@ -13,6 +13,7 @@ import time
 import uuid
 import zipfile
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -103,7 +104,7 @@ class Register:
         self.git("push", "--quiet", self.remote, commit + ":" + REF)
         return state
 
-    def publications(self, rev):
+    def snapshots(self, rev):
         """Read only world.json from each revision with one Git batch, newest first."""
         if not rev:
             return {}
@@ -120,8 +121,14 @@ class Register:
             start += length + 1
             if data.get("snapshot") and data.get("by"):
                 # Later host changes also reference this file. Keep its original publication.
-                history[data["snapshot"]] = {"number": data["version"], "host": data["by"]}
+                history[data["snapshot"]] = data
         return history
+
+    def publications(self, rev):
+        return {
+            name: {"number": data["version"], "host": data["by"]}
+            for name, data in self.snapshots(rev).items()
+        }
 
 
 class Drive:
@@ -264,6 +271,13 @@ def mods(server):
     return {f.name: digest(f) for f in sorted((server / "mods").glob("*.jar"))}
 
 
+@dataclass(frozen=True)
+class ArchiveChoice:
+    name: str
+    number: int
+    latest: str
+
+
 class Session:
     def __init__(self, node=DATA, remote=REPO, drive=None):
         self.node = node
@@ -287,22 +301,40 @@ class Session:
             self.ticket.rename(self.node / ("previous-" + uuid.uuid4().hex + ".json"))
         return state
 
-    def take(self, name):
+    def take(self, name, archive: ArchiveChoice | None = None):
         if not re.fullmatch("[A-Za-z0-9_-]{2,24}", name):
             raise ValueError("Укажите имя хоста из 2–24 латинских букв, цифр, _ или -.")
         rev, s = self.git.read()
         if s["owner"]:
             raise RuntimeError("Мир занят. Хост — " + s["owner"]["name"])
+        source = s
+        if archive is not None:
+            if archive.latest != s["snapshot"]:
+                raise RuntimeError("В облаке новая версия. Обновите список и подтвердите выбор заново.")
+            # Only trust the publication from the freshly fetched history, never cached metadata.
+            source = self.git.snapshots(rev).get(archive.name)
+            if (
+                not source
+                or source["version"] != archive.number
+                or not 0 < archive.number < s["version"]
+                or not source.get("sha256")
+            ):
+                raise RuntimeError("Выбранная версия не найдена в истории публикаций.")
+            if source.get("mods") != s.get("mods"):
+                raise RuntimeError("У архива другой набор серверных модов. Выберите совместимую версию.")
         if not s["snapshot"]:
             self.drive.check()
         if s.get("mods") is not None and s["mods"] != mods(self.server):
             raise RuntimeError("Отличаются серверные моды. Сверьте версии .jar перед запуском.")
         owner = {"name": name, "id": uuid.uuid4().hex}
+        if archive is not None:
+            # Keep the latest pointer intact until a new snapshot is successfully published.
+            owner["from_version"] = archive.number
         write_json(self.ticket, {**owner, "stage": "loading"})
         s = self.git.commit(rev, {**s, "owner": owner, "address": None})
         try:
             if s["snapshot"]:
-                self.restore(s)
+                self.restore(source)
             elif (self.server / "world").exists():
                 raise RuntimeError("В папке PoC уже есть локальный мир. Сохраните его отдельно.")
             write_json(self.ticket, {**owner, "stage": "ready"})

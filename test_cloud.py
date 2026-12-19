@@ -4,7 +4,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from cloud_sync import Session, run, unpack, version_rows, write_json
+from cloud_sync import ArchiveChoice, Session, run, unpack, version_rows, write_json
 
 
 class Storage:
@@ -83,6 +83,49 @@ class TransferTest(unittest.TestCase):
         duplicate = version_rows(items + [items[1]], publications, second)
         self.assertFalse(any(r["current"] for r in duplicate))
         self.assertEqual(sum(r["duplicate"] for r in duplicate), 2)
+
+    def test_play_older_archive_as_new_revision(self):
+        first = self.transfer()["snapshot"]
+        self.b.take("Alex")
+        level = self.b.server / "world/level.dat"
+        level.write_bytes(b"new build")
+        second = self.b.publish()["snapshot"]
+        choice = ArchiveChoice(first, 1, second)
+        with self.assertRaisesRegex(RuntimeError, "новая версия"):
+            self.b.take("Alex", ArchiveChoice(first, 1, first))
+        with self.assertRaisesRegex(RuntimeError, "не найдена"):
+            self.b.take("Alex", ArchiveChoice(first, 2, second))
+        self.assertFalse(self.b.ticket.exists())
+        self.assertEqual(level.read_bytes(), b"new build")
+        session = self.b.take("Alex", choice)
+        self.assertEqual(session["owner"]["from_version"], 1)
+        self.assertEqual(session["snapshot"], second)
+        self.assertEqual(level.read_bytes(), b"test 728")
+        with self.assertRaisesRegex(RuntimeError, "занят"):
+            self.a.take("Vlad", choice)
+        self.assertEqual(self.b.release()["snapshot"], second)
+        self.b.take("Alex", choice)
+        level.write_bytes(b"continued from 1")
+        published = self.b.publish()
+        self.assertEqual(published["version"], 3)
+        self.assertNotIn(published["snapshot"], [first, second])
+        self.a.take("Vlad")
+        self.assertEqual((self.a.server / "world/level.dat").read_bytes(), b"continued from 1")
+        self.a.release()
+        self.a.take("Vlad", ArchiveChoice(second, 2, published["snapshot"]))
+        self.assertEqual((self.a.server / "world/level.dat").read_bytes(), b"new build")
+
+    def test_corrupt_old_archive_leaves_current_intact(self):
+        first = self.transfer()["snapshot"]
+        self.b.take("Alex")
+        second = self.b.publish()["snapshot"]
+        (self.root / first).write_bytes(b"damaged")
+        with self.assertRaisesRegex(ValueError, "сумма"):
+            self.b.take("Alex", ArchiveChoice(first, 1, second))
+        self.assertEqual((self.b.server / "world/level.dat").read_bytes(), b"test 728")
+        state = self.a.status()
+        self.assertEqual(state["snapshot"], second)
+        self.assertIsNone(state["owner"])
 
     def test_stale_commits(self):
         a, b = self.a.git, self.b.git

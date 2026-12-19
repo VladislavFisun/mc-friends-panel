@@ -68,6 +68,7 @@ class ConsoleCloudSteps:
 
     def update(self, cloud):
         p = self.p
+        self.start.setText(cloud.take.text())
         self.refresh.limit(cloud.refresh.reason)
         self.start.limit(
             cloud.take.reason or ("Мир уже получен на этом ПК." if cloud.live or cloud.mine else "")
@@ -137,7 +138,7 @@ class CloudTab:
         self.info = label(cover, "Общий мир для игры по очереди", "sub", wrap=True)
         cover.addStretch()
         buttons = row(cover, 8)
-        self.take = p.btn(buttons, "Получить мир и запустить", lambda: self.submit("take"), "primary")
+        self.take = p.btn(buttons, "Получить мир и запустить", self.start_selected, "primary")
         self.take.setIcon(icon("play", "#f6f5ff"))
         self.finish = p.btn(buttons, "Остановить и передать", p.stop, "danger")
         self.retry = p.btn(buttons, "Повторить отправку", lambda: self.submit("publish"), "primary")
@@ -171,9 +172,9 @@ class CloudTab:
         self.message.hide()
         self.history = History(self, area)
         bottom = row(area)
-        label(bottom, "Хранилище", "meta")
+        self.selection_hint = label(bottom, "", "meta", 1, wrap=True)
+        self.reset = p.btn(bottom, "Сбросить выбор", self.history.reset_selection, "copy")
         p.btn(bottom, "Google Drive", self.open_drive, "quiet").setIcon(icon("external"))
-        bottom.addStretch()
         p.btn(bottom, "GitHub", lambda: webbrowser.open(sync.REPO[:-4]), "quiet").setIcon(
             icon("external")
         )
@@ -204,6 +205,22 @@ class CloudTab:
     def update(self):
         p = self.p
         owner = self.state.get("owner")
+        selected = self.history.selected
+        blocked = self.history.blocked()
+        self.reset.setVisible(bool(selected))
+        self.take.setText(
+            f"Запустить мир №{selected['number']}"
+            if selected and selected["number"]
+            else "Получить мир и запустить"
+        )
+        self.selection_hint.setText(
+            blocked
+            or (
+                f"Выбрана №{selected['number']}. После игры появится новая версия."
+                if selected
+                else "Чтобы запустить старую версию, выберите её строку."
+            )
+        )
         waiting = p.busy or (
             "Остановите обычный сервер на вкладке «Главная»." if p.running and not self.live else ""
         )
@@ -221,6 +238,7 @@ class CloudTab:
         )
         self.take.limit(
             waiting
+            or blocked
             or (
                 "Мир занят. Дождитесь передачи и обновите статус."
                 if owner
@@ -238,6 +256,12 @@ class CloudTab:
         self.public.setEnabled(not self.live and not waiting)
         if self.state:
             text = f"Сохранение №{self.state['version']}    ·    "
+            if owner and owner.get("from_version"):
+                text = f"Сеанс из №{owner['from_version']}    ·    "
+            elif selected and not owner and selected["number"]:
+                text = (
+                    f"Выбрана №{selected['number']}    ·    Актуальная №{self.state['version']}    ·    "
+                )
             text += "Хост — " + owner["name"] if owner else "Мир свободен"
             if self.state.get("address"):
                 text += "    ·    " + self.state["address"]
@@ -268,6 +292,36 @@ class CloudTab:
             "Адрес тестового мира скопирован.",
         )
 
+    def start_selected(self):
+        item = self.history.selected
+        if not item:
+            self.submit("take")
+            return
+        if self.history.blocked() or not self.state.get("snapshot"):
+            self.p.feedback("Обновите список версий перед запуском.")
+            return
+        archive = sync.ArchiveChoice(item["name"], item["number"], self.state["snapshot"])
+        current = self.state["version"]
+        answer = QMessageBox.question(
+            self.p,
+            f"Запустить мир №{archive.number}?",
+            f"Загрузить сохранение №{archive.number} от {item['host']} вместе с его белым списком и настройками?\n\n"
+            f"После остановки результат станет общей версией №{current + 1}. "
+            f"Версия №{current} и все прежние архивы сохранятся.",
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        if (
+            self.take.reason
+            or self.history.selected != item
+            or self.state.get("snapshot") != archive.latest
+        ):
+            self.p.feedback("Состояние мира изменилось. Проверьте выбор и повторите запуск.")
+            return
+        self.submit("take", archive)
+
     def cancel_session(self):
         if (
             QMessageBox.question(
@@ -295,7 +349,7 @@ class CloudTab:
         self.p.reload_mods()
         self.p.reload_archives()
 
-    def submit(self, op):
+    def submit(self, op, archive=None):
         p = self.p
         if p.demo or p.busy or p.running:
             return
@@ -326,7 +380,7 @@ class CloudTab:
                     s = self.session
                     if op == "take":
                         sync.prepare(s.node)
-                        state = s.take(name)
+                        state = s.take(name, archive)
                     elif op == "status":
                         state = s.status()
                         publications = s.git.publications("FETCH_HEAD") if state.get("snapshot") else {}
@@ -385,6 +439,7 @@ class CloudTab:
         self.message.setText(text)
         p.note(text)
         if op == "take":
+            self.history.reset_selection()
             self.switch(True)
             p.modes.button(0 if self.public.isChecked() else 1).setChecked(True)
             p.public = self.public.isChecked()

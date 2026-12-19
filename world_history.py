@@ -1,4 +1,4 @@
-"""Read-only Google Drive catalogue, matched to published Git revisions."""
+"""Google Drive catalogue and archive selection, matched to published Git revisions."""
 
 import json
 import re
@@ -36,6 +36,8 @@ class History:
         self.loading = False
         self.sequence = 0
         self.rows = []
+        self.selected = None
+        self.verified = False
         self.at = ""
         self.retry = QTimer(self.p, singleShot=True)
         self.retry.timeout.connect(self.check_visible)
@@ -50,10 +52,16 @@ class History:
         self.table.setHorizontalHeaderLabels(["Версия", "Хост", "Сохранено", "Размер", "Статус", ""])
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(46)
-        self.table.setSelectionMode(QTableWidget.NoSelection)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setAccessibleName("Выберите версию мира для запуска")
+        self.table.setStyleSheet("""
+            QTableWidget::item:selected {background:#353052; color:#f5f2ff;}
+            QTableWidget::item:selected:hover {background:#403961;}
+        """)
+        self.table.itemSelectionChanged.connect(self.choose)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setShowGrid(False)
-        self.table.setFocusPolicy(Qt.NoFocus)
         self.table.setIconSize(QSize(23, 23))
         self.table.setMinimumHeight(190)
         self.table.setVerticalScrollMode(QTableWidget.ScrollPerPixel)
@@ -78,7 +86,30 @@ class History:
             self.at = ""
             self.paint()
 
+    def choose(self):
+        indexes = self.table.selectionModel().selectedRows()
+        item = self.rows[indexes[0].row()] if indexes else None
+        self.selected = item if item and not item["current"] else None
+        self.cloud.update()
+
+    def reset_selection(self):
+        self.selected = None
+        self.table.clearSelection()
+        self.cloud.update()
+
+    def blocked(self):
+        if not self.selected:
+            return ""
+        if self.loading:
+            return "Дождитесь проверки архива."
+        if self.selected["duplicate"] or not self.selected["number"]:
+            return "Выберите архив с номером версии без дубликатов."
+        if not self.verified or self.selected not in self.rows:
+            return "Обновите список и выберите подтверждённый архив."
+        return ""
+
     def paint(self, cached=False):
+        self.table.blockSignals(True)
         scroll = self.table.verticalScrollBar().value()
         self.table.setRowCount(0)
         self.table.setRowCount(len(self.rows))
@@ -104,6 +135,7 @@ class History:
                     cell.setForeground(Qt.GlobalColor.lightGray)
                 self.table.setItem(i, j, cell)
             chip = QWidget()
+            chip.setAttribute(Qt.WA_TransparentForMouseEvents)
             line = box(chip, horizontal=True, gap=0)
             line.setContentsMargins(8, 0, 0, 0)
             status = (
@@ -132,7 +164,15 @@ class History:
                     lambda _, f=file_id: webbrowser.open(f"https://drive.google.com/file/d/{f}/view")
                 )
                 self.table.setCellWidget(i, 5, button)
+            if (
+                self.selected
+                and item["name"] == self.selected["name"]
+                and item["id"] == self.selected["id"]
+            ):
+                self.table.selectRow(i)
+                self.selected = item if not item["current"] else None
         self.table.verticalScrollBar().setValue(scroll)
+        self.table.blockSignals(False)
 
     def notice(self, text):
         self.info.setText(text)
@@ -189,6 +229,7 @@ class History:
         self.sequence += 1
         self.loading = False
         self.loaded_at = 0
+        self.verified = False
         self.reload.limit()
         self.retry.stop()
         self.paint(cached=True)
@@ -199,19 +240,22 @@ class History:
             return
         self.loading = False
         self.reload.limit()
-        self.cloud.update()
         self.retry.start(120000)
+        self.verified = False
         if isinstance(result, Exception):
             self.loaded_at = 0
             self.paint(cached=True)
+            self.cloud.update()
             self.notice("Не удалось обновить версии. " + str(result))
             if isinstance(result, (BlockingIOError, FileNotFoundError)):
                 self.retry.start(30000)
             return
         state, self.rows = result
+        self.verified = state is not None
         self.loaded_at = time.monotonic()
         self.at = datetime.now().astimezone().isoformat()
         self.paint()
+        self.cloud.update()
         if state is None:
             self.notice(
                 "Архивы получены с Диска. GitHub недоступен, актуальную версию подтвердить не удалось."

@@ -230,6 +230,57 @@ class PanelTests(unittest.TestCase):
             self.assertIn("Нет сети", h.info.text())
             self.assertIn("Копия от", h.updated.text())
 
+    def test_choose_old_world_and_confirm_launch(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox
+
+        from cloud_sync import ArchiveChoice, version_rows
+
+        with (
+            patch("world_history.CACHE"),
+            patch("world_history.sync.write_json"),
+            patch("cloud_tab.sync.Session") as session,
+            patch("world_history.History.load"),
+            patch("cloud_tab.QMessageBox.question") as question,
+        ):
+            session.return_value.owned.return_value = False
+            w = self.make_panel()
+            w.navigate(5)
+            c, h = w.cloud, w.cloud.history
+            old, latest = ["world-" + x * 32 + ".zip" for x in "ab"]
+            items = [
+                {"Name": name, "ID": name[6:10], "Size": 10, "ModTime": "2026-01-01T10:00:00Z"}
+                for name in (old, latest)
+            ]
+            known = {old: {"number": 1, "host": "Alex"}, latest: {"number": 2, "host": "Vlad"}}
+            result = (
+                {"snapshot": latest, "version": 2, "owner": None},
+                version_rows(items, known, latest),
+            )
+            h.done(h.begin(), result)
+            app.processEvents()
+            with patch.object(c, "submit") as submit:
+                pos = h.table.visualItemRect(h.table.item(1, 1)).center()
+                QTest.mouseClick(h.table.viewport(), Qt.LeftButton, pos=pos)
+                self.assertEqual(h.selected["name"], old)
+                self.assertIn("№1", c.take.text())
+                self.assertEqual(w.cloud_steps.start.text(), c.take.text())
+                seq = h.begin()
+                self.assertTrue(c.take.reason)
+                h.done(seq, result)
+                self.assertEqual(h.table.currentRow(), 1)
+                question.return_value = QMessageBox.Cancel
+                c.take.click()
+                submit.assert_not_called()
+                question.return_value = QMessageBox.Yes
+                w.cloud_steps.start.click()
+                submit.assert_called_once_with("take", ArchiveChoice(old, 1, latest))
+                h.done(h.begin(), RuntimeError("Нет сети"))
+                self.assertTrue(c.take.reason)
+                c.reset.click()
+                self.assertIsNone(h.selected)
+                self.assertEqual(c.take.text(), "Получить мир и запустить")
+
     def test_catalogue_refresh_and_github_outage(self):
         with (
             patch("world_history.CACHE"),
