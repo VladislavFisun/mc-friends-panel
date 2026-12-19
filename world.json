@@ -1,1 +1,1 @@
-{"version": 0, "owner": {"name": "Host-A", "id": "f7871fe9146c4dbf831f66b77cac790f"}, "snapshot": null, "address": null, "event": "28ee6b7d8fc443459cdf20320d8fcb74", "at": "2026-12-19T14:03:33+00:00"}
+{"version": 1, "owner": null, "address": null, "snapshot": "world-17a98423a713430ebafcc59f60e79f79.zip", "sha256": "00184e5edde0d09f7271558317d1e098901c5882ce0c8ee009654bed9010bbf3", "mods": {"e4mc-forge-6.2.3.jar": "3313a4087661a2678dcf0c26f45bb5a44aed45ad7a36b86878f60bbe1defa6b3"}, "by": "Host-A", "event": "c90a6def474948ce95b12bbe07a828bd", "at": "2026-12-19T14:03:45+00:00"}
