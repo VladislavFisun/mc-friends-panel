@@ -215,9 +215,26 @@ class Library:
             ),
             "Список модов изменился. Обновите сборку.",
         )
+        self._save_choices(key, role, {name: checked})
+
+    def choose_mods(self, key, role, selection):
+        check(role in ("server", "friend"), "Выберите назначение модов.")
+        paths = desktop_packs.jars(self.pack(key))
+        chosen = set(desktop_packs.selected_paths(paths, selection))
+        self._save_choices(
+            key,
+            role,
+            {
+                path.name: path in chosen
+                for path in paths
+                if not path.name.lower().startswith("e4mc")
+            },
+        )
+
+    def _save_choices(self, key, role, changes):
         choices = self.prefs["packChoices"]
         rules = choices.get(key, {})
-        values = {**rules.get(role, {}), name: checked}
+        values = {**rules.get(role, {}), **changes}
         self.save(packChoices={**choices, key: {**rules, role: values}})
 
     def refresh(self):

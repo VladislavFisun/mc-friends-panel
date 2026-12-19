@@ -162,7 +162,7 @@ function showPreview(data) {
   box.innerHTML =
     (result.error ? `<p class="copy remove-link">${esc(result.error)}</p>` : "") +
     (selectable
-      ? '<p class="copy">На новый сервер скопируем только отмеченные JAR. Проверьте зависимости и снимите отметки с клиентских модов. Настройки клиента останутся в папке игры.</p>'
+      ? '<p class="copy">На сервер попадут отмеченные моды. Оставьте моды для общего мира и их зависимости. Графику и интерфейс можно оставить в игре. Выбор запоминается для этой сборки.</p>'
       : "") +
     (rows
       ? `<div class="section-title"><b class="grow" id="mod-count">${plural(result.mods.length, "мод", "мода", "модов")}</b>${selectable ? btn("allMods", "Все", "quiet") + btn("noMods", "Снять все", "quiet") : ""}</div><div class="pack-list">${rows}</div>`
@@ -171,12 +171,21 @@ function showPreview(data) {
         : '<p class="copy">В mods пока нет файлов JAR.</p>');
   if (selectable) updateModCount();
 }
-function updateModCount() {
-  const count = $("#mod-count");
+function serverSelection() {
+  return {
+    id: packPreview.id,
+    revision: packPreview.revision,
+    mods: $$("[data-pack-mod]:checked").map((el) => +el.dataset.packMod),
+  };
+}
+function updateModCount(save = false) {
+  const count = $("#mod-count"),
+    selection = serverSelection();
   if (count)
-    count.textContent = $$("[data-pack-mod]:checked").length
-      ? "На сервере · " + $$("[data-pack-mod]:checked").length + " из " + packPreview.mods.length
+    count.textContent = selection.mods.length
+      ? "На сервере · " + selection.mods.length + " из " + packPreview.mods.length
       : "Без модов сборки · только e4mc";
+  if (save) send("serverMods", selection);
 }
 function coverGallery(preview = false) {
   if (!state.custom.length)
@@ -500,17 +509,12 @@ function adminAction(op, id) {
       return send(op, { name: $("#overlay .dialog").dataset.archive });
     case "editPack":
     case "sharePack":
-      return openEditor(id, op === "sharePack" ? 2 : 0);
-    case "packTab":
-      packPane = +id;
-      modQuery = "";
-      return render(true);
+      return openEditor(id, op === "sharePack");
     case "packZip":
-      return send("packZip", {
-        id: editorData.id,
-        revision: editorData.revision,
-        mods: editorData.mods.flatMap((mod, i) => (packRule(editorData.id, "friend", mod) ? [i] : [])),
-      });
+      return send("packZip", friendSelection());
+    case "selectVisibleMods":
+    case "clearVisibleMods":
+      return send("friendMods", friendSelection(op === "selectVisibleMods"));
     case "packJar":
     case "packFolder":
       return send(op, { id: editorData.id });
@@ -526,7 +530,7 @@ function adminAction(op, id) {
     case "allMods":
     case "noMods":
       for (const el of $$("[data-pack-mod]:enabled")) el.checked = op === "allMods";
-      return updateModCount();
+      return updateModCount(true);
     case "background":
       return background(id || state.active);
     case "coverPick":
@@ -544,15 +548,19 @@ function adminAction(op, id) {
 }
 document.addEventListener("change", (e) => {
   if (e.target.id === "active-pack") {
-    modQuery = "";
-    return send("packManage", { id: e.target.value, overview: state.tools.index === 0 });
+    resetModFilters();
+    return send("packManage", { id: e.target.value });
+  }
+  if (e.target.id === "mod-type") {
+    modType = e.target.value;
+    $("#editor-rows").innerHTML = editorRows();
+    return;
   }
   if (e.target.id === "active-world") return send("select", { id: e.target.value });
   if (e.target.matches("[data-choice]")) {
     const mod = editorData.mods[+e.target.dataset.choice];
     return send("packChoice", {
       id: editorData.id,
-      role: packPane === 1 ? "server" : "friend",
       name: mod.name,
       checked: e.target.checked,
     });
@@ -561,7 +569,7 @@ document.addEventListener("change", (e) => {
     const value = e.target.value;
     readPack(value.startsWith("pack:") ? value.slice(5) : "");
   }
-  if (e.target.matches("[data-pack-mod]")) updateModCount();
+  if (e.target.matches("[data-pack-mod]")) updateModCount(true);
   if (e.target.matches("[data-jar]"))
     tool("choice", state.tools.server[+e.target.dataset.jar].name, { checked: e.target.checked });
   if (e.target.id === "help-section") {

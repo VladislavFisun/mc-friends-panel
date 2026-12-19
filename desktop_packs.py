@@ -115,12 +115,21 @@ def revision(paths):
 
 def describe_mod(path):
     if path.name.lower().startswith("e4mc"):
-        return dict(name=path.name, locked=True, hint="Уже на сервере")
+        return dict(
+            name=path.name, kind="server", locked=True, hint="Только сервер · e4mc"
+        )
     try:
         ids, _ = modsync.metadata(path)
     except (ValueError, AttributeError, TypeError, RuntimeError):
-        return dict(name=path.name, locked=True, hint="Нет данных Forge")
-    return dict(name=path.name, hint="Для клиента" if CLIENT.intersection(ids) else "")
+        return dict(
+            name=path.name, kind="unknown", locked=True, hint="Нет данных Forge"
+        )
+    client = bool(CLIENT.intersection(ids))
+    return dict(
+        name=path.name,
+        kind="client" if client else "other",
+        hint="Обычно только для клиента" if client else "",
+    )
 
 
 def preview(profile):
@@ -158,7 +167,10 @@ def editable_file(profile, name):
 def selected_files(profile, selection):
     error = compatibility(profile)
     check(not error, error)
-    paths = jars(profile)
+    return selected_paths(jars(profile), selection)
+
+
+def selected_paths(paths, selection):
     check(
         selection.get("revision") == revision(paths),
         "Состав сборки изменился. Откройте её заново.",

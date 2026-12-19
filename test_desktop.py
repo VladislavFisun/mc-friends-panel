@@ -209,6 +209,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(other.pack(key), profile)
         mods = desktop_packs.preview(profile)["mods"]
         self.assertEqual(len(mods), 3)
+        self.assertEqual([mod["kind"] for mod in mods], ["other", "client", "unknown"])
         self.assertTrue(mods[1]["hint"])
         self.assertTrue(mods[2]["locked"])
         world = other.create("main", "Сервер", 0, False, selection)
@@ -252,6 +253,9 @@ class LibraryTests(unittest.TestCase):
         (profile / "mods/items%2B1.0.jar").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "изменился"):
             self.lib.create("main", "Сервер", 0, False, selection)
+        with self.assertRaisesRegex(ValueError, "изменился"):
+            self.lib.choose_mods(key, "server", selection)
+        self.assertNotIn(key, self.lib.prefs["packChoices"])
         self.assertEqual(list(self.lib.home.iterdir()), [self.lib.path])
         profile.rename(profile.with_name("Перенесено"))
         self.lib.remove_pack(key)
@@ -294,6 +298,21 @@ class LibraryTests(unittest.TestCase):
         after.remove_pack(second)
         self.assertEqual(after.prefs["activePack"], key)
         self.assertNotIn(second, after.prefs["packChoices"])
+
+    def test_batch_mod_selection_rejects_relay_and_stale_file_indices(self):
+        profile, key, selection = self.pack_fixture()
+        (profile / "mods/e4mc-forge.jar").write_bytes(jar("e4mc", "1"))
+        preview = desktop_packs.preview(profile)
+        self.assertEqual(preview["mods"][0]["kind"], "server")
+        self.assertTrue(preview["mods"][0]["locked"])
+        for role in ("server", "friend"):
+            with self.assertRaisesRegex(ValueError, "изменился"):
+                self.lib.choose_mods(key, role, selection)
+            with self.assertRaisesRegex(ValueError, "e4mc"):
+                self.lib.choose_mods(
+                    key, role, {**selection, "revision": preview["revision"]}
+                )
+        self.assertNotIn(key, self.lib.prefs["packChoices"])
 
     def test_guest_access_does_not_transfer(self):
         guest = '[{"name":"Guest"}]'
@@ -529,27 +548,98 @@ class DesktopTests(unittest.TestCase):
                             return picker === $('#active-world') && document.activeElement === picker;
                         })()""")
                     )
+                    self.assertFalse(self.js("!!$('#active-pack')"))
+                    self.assertTrue(self.js("!!$('#page [data-a=worldMods]')"))
+                    self.js("$('#page [data-a=\"manage:2\"]').click()")
+                    self.wait(220)
                     self.assertEqual(self.js("$('#active-pack').value"), b)
                     self.js(
                         f"$('#active-pack').value='{a}';$('#active-pack').dispatchEvent(new Event('change',{{bubbles:true}}))"
                     )
-                    self.wait(140)
-                    self.js("$('#page [data-a^=editPack]').click()")
                     self.wait(240)
                     self.assertEqual(self.js("$('#active-pack').value"), a)
                     self.assertNotIn("Test", self.js("$('#page').innerText"))
-                    self.js("act('packTab:1');$('[data-choice=\"1\"]').click()")
+                    self.assertFalse(self.js("!!$('#page .mod-nav')"))
+                    self.assertTrue(self.js("!!$('#editor-rows [data-a^=gameToggle]')"))
+                    self.js("go('packs');$('#page [data-a^=packNew]').click()")
+                    self.wait(220)
+                    self.assertEqual(self.js("packPreview.id"), a)
+                    self.assertTrue(self.js("!!$('[data-pack-mod=\"1\"]:checked')"))
+                    self.assertFalse(self.js("!!$('[data-pack-mod=\"0\"]:checked')"))
+                    self.js("$('[data-pack-mod=\"1\"]').click()")
                     self.wait(200)
                     self.assertFalse(
                         lib.prefs["packChoices"][a]["server"]["shared.jar"]
                     )
-                    self.js("act('packNew:'+selectedPack().id)")
-                    self.wait(180)
+                    self.js("act('close')")
+                    self.wait(200)
+                    self.js("$('#page [data-a^=packNew]').click()")
+                    self.wait(220)
                     self.assertFalse(self.js("!!$('[data-pack-mod]:checked')"))
-                    self.js("act('close');act('packTab:2')")
+                    self.js("act('allMods')")
+                    self.wait(120)
+                    self.assertTrue(lib.prefs["packChoices"][a]["server"]["oculus.jar"])
+                    self.js("act('noMods')")
+                    self.wait(120)
+                    self.assertFalse(
+                        lib.prefs["packChoices"][a]["server"]["oculus.jar"]
+                    )
+                    self.js("act('close');$('#page [data-a^=editPack]').click()")
+                    self.wait(220)
+                    self.js("$('#page [data-a^=sharePack]').click()")
                     self.wait(180)
                     self.assertTrue(self.js("!!$('[data-choice=\"1\"]:checked')"))
+                    self.assertTrue(self.js("!!$('[data-choice=\"0\"]:checked')"))
+                    self.assertIn(
+                        "Обычно только для клиента",
+                        self.js("$('#editor-rows').innerText"),
+                    )
                     self.assertEqual(self.js("$$('.share-steps > div').length"), 3)
+                    self.js("$('[data-choice=\"0\"]').click()")
+                    self.wait(160)
+                    self.assertFalse(
+                        lib.prefs["packChoices"][a]["friend"]["oculus.jar"]
+                    )
+                    self.assertEqual(
+                        self.js("$('[data-a=selectVisibleMods]').innerText"),
+                        "Выбрать все",
+                    )
+                    self.js("$('[data-a=selectVisibleMods]').click()")
+                    self.wait(160)
+                    self.assertEqual(self.js("$$('[data-choice]:checked').length"), 2)
+                    self.js("""
+                        $('#mod-type').value = 'client';
+                        $('#mod-type').dispatchEvent(new Event('change', {bubbles:true}));
+                    """)
+                    self.assertEqual(self.js("$$('[data-choice]').length"), 1)
+                    self.assertTrue(self.js("!!$('[data-choice=\"0\"]:checked')"))
+                    self.js("""
+                        $('#mod-search').value = 'shared';
+                        $('#mod-search').dispatchEvent(new Event('input', {bubbles:true}));
+                    """)
+                    self.assertIn(
+                        "Совпадений нет", self.js("$('#editor-rows').innerText")
+                    )
+                    self.js("""
+                        $('#mod-search').value = '';
+                        $('#mod-search').dispatchEvent(new Event('input', {bubbles:true}));
+                        $('[data-a=clearVisibleMods]').click();
+                    """)
+                    self.wait(180)
+                    choices = lib.prefs["packChoices"][a]
+                    self.assertEqual(
+                        choices["friend"], {"shared.jar": True, "oculus.jar": False}
+                    )
+                    self.assertFalse(choices["server"]["shared.jar"])
+                    self.assertEqual(self.js("$('#mod-type').value"), "client")
+                    self.assertEqual(
+                        self.js("JSON.stringify(friendSelection().mods)"), "[1]"
+                    )
+                    self.js("$('[data-a=selectVisibleMods]').click()")
+                    self.wait(180)
+                    self.assertEqual(
+                        self.js("JSON.stringify(friendSelection().mods)"), "[0,1]"
+                    )
                     self.js("$('[data-a=packZip]').click()")
                     for _ in range(50):
                         self.wait()
@@ -561,7 +651,10 @@ class DesktopTests(unittest.TestCase):
                             archive.read("mods/shared.jar"),
                             (folder / "Alpine/mods/shared.jar").read_bytes(),
                         )
-                        self.assertNotIn("mods/oculus.jar", archive.namelist())
+                        self.assertEqual(
+                            archive.read("mods/oculus.jar"),
+                            (folder / "Alpine/mods/oculus.jar").read_bytes(),
+                        )
                     with patch("desktop.QGuiApplication") as gui:
                         self.js("act('zipCopy')")
                         self.wait(120)
@@ -574,7 +667,7 @@ class DesktopTests(unittest.TestCase):
                         self.js("act('zipInstruction')")
                         self.wait(120)
                         copy.assert_called_once()
-                    self.js("act('close');act('packTab:0')")
+                    self.js("act('close');$('#page [data-a^=editPack]').click()")
                     self.wait(200)
                     with patch("modsync.minecraft_open", return_value=False):
                         self.js("act('gameToggle:1')")
@@ -585,9 +678,34 @@ class DesktopTests(unittest.TestCase):
                     self.assertTrue((folder / "Forest/mods/shared.jar").is_file())
                     self.js("go('packs');$$('#page [data-a^=editPack]')[1].click()")
                     self.wait(220)
-                    self.js("act('packTab:1')")
+                    self.js("$('#page [data-a^=sharePack]').click()")
                     self.assertEqual(self.js("$('#active-pack').value"), b)
                     self.assertTrue(self.js("!!$('[data-choice=\"1\"]:checked')"))
+                    self.js("$('.pack-select .remove-link').click()")
+                    self.assertIn(
+                        "Forest", self.js("$('#overlay .modalhead').innerText")
+                    )
+                    self.js("act('close')")
+                    self.wait(200)
+                    self.assertEqual(lib.prefs["activePack"], b)
+                    self.js(
+                        "$('.pack-select .remove-link').click();$('#overlay .danger').click()"
+                    )
+                    self.wait(280)
+                    self.assertEqual(self.js("$('#active-pack').value"), a)
+                    self.assertFalse(self.js("!!$('#page [data-choice]')"))
+                    self.assertTrue((folder / "Forest/mods/shared.jar").is_file())
+                    self.js(
+                        "$('.pack-select .remove-link').click();$('#overlay .danger').click()"
+                    )
+                    self.wait(240)
+                    self.assertFalse(
+                        self.js("!!$('#active-pack, .pack-select, #editor-rows')")
+                    )
+                    self.assertTrue(self.js("!!$('#page [data-a=addPack]')"))
+                    self.assertTrue(
+                        (folder / "Alpine/mods/shared.jar.disabled").is_file()
+                    )
                     self.assertEqual(w.manager.path, old_profile)
                     self.assertEqual(files.SERVER, old_server)
                     self.assertEqual(lib.prefs["active"], "main")

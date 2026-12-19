@@ -407,7 +407,7 @@ class Desktop(QObject):
                 "Папка versions изменилась. Выберите сборку заново.",
             )
             lib.add_pack(folder, data["name"])
-            if self.tools.index in (0, 2):
+            if self.tools.index == 2:
                 self.manage(2)
                 p.feedback("Сборка добавлена.")
                 return
@@ -425,9 +425,17 @@ class Desktop(QObject):
         elif op == "packManage":
             lib.pack(key)
             lib.save(activePack=key)
-            if not data.get("overview"):
-                self.manage(2)
-        elif op in ("packChoice", "packToggle", "packJar", "packFolder", "packZip"):
+            self.manage(2)
+        elif op == "serverMods":
+            lib.choose_mods(key, "server", data)
+        elif op in (
+            "packChoice",
+            "friendMods",
+            "packToggle",
+            "packJar",
+            "packFolder",
+            "packZip",
+        ):
             self.pack_action(op, key, data)
         elif op == "worldZip":
             check(
@@ -619,7 +627,9 @@ class Desktop(QObject):
         )
         profile = lib.pack(key)
         if op == "packChoice":
-            lib.choose_mod(key, data["role"], data["name"], data["checked"])
+            lib.choose_mod(key, "friend", data["name"], data["checked"])
+        elif op == "friendMods":
+            lib.choose_mods(key, "friend", data)
         elif op == "packZip":
             self.work(
                 "zip",

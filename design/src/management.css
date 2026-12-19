@@ -366,8 +366,13 @@
 .context-heading {
   margin-bottom: 14px;
 }
-.context-box .action-row {
-  margin-bottom: 0;
+.pack-select {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pack-select .remove-link {
+  flex-shrink: 0;
 }
 .context-box .context-path {
   display: block;
@@ -424,6 +429,23 @@
   font-size: 13px;
   line-height: 1.55;
   color: var(--sub);
+}
+.mod-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 10px;
+}
+.mod-filters .search {
+  flex: 2 1 220px;
+}
+.mod-filters .text-field {
+  flex: 1 1 180px;
+  max-width: 240px;
+  font-size: 13px;
+}
+.editor-rows .mod-top {
+  padding: 4px 10px 4px 16px;
 }
 .editor-rows {
   margin-top: 14px;

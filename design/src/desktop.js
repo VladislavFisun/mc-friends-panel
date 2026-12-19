@@ -826,8 +826,8 @@ function act(action, el) {
       return submit("drive");
     case "manage":
       if (+id === 2) {
-        packPane = 0;
-        modQuery = "";
+        sharingPack = false;
+        resetModFilters();
       }
       return submit("manage", { id: +id });
     case "fav":
@@ -882,13 +882,7 @@ function act(action, el) {
       if (state.busy) return toast(state.busy);
       return (pack ? send : submit)(modal === "edit" ? "rename" : "create", {
         id: pack ? "main" : selected,
-        selection: pack
-          ? {
-              id: pack,
-              revision: packPreview.revision,
-              mods: $$("[data-pack-mod]:checked").map((el) => +el.dataset.packMod),
-            }
-          : null,
+        selection: pack ? serverSelection() : null,
         title,
         clone: modal === "clone",
         art: cover,
