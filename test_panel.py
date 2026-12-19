@@ -147,6 +147,83 @@ class PanelTests(unittest.TestCase):
             steps.toggle.click()
             self.assertFalse(steps.body.isHidden())
 
+    def test_world_history_and_compact_menu(self):
+        from PySide6.QtWidgets import QLabel
+
+        from cloud_sync import version_rows
+
+        with (
+            patch("world_history.CACHE"),
+            patch("world_history.sync.write_json"),
+            patch("cloud_tab.sync.Session") as session,
+        ):
+            session.return_value.owned.return_value = False
+            w = self.make_panel()
+            h = w.cloud.history
+            with patch.object(h, "load") as load:
+                w.navigate(5)
+                load.assert_called_once()
+            name = "world-" + "a" * 32 + ".zip"
+            items = [{"Name": name, "ID": "test_id", "Size": 1000, "ModTime": "2026-01-01T10:00:00Z"}]
+            rows = version_rows(items, {name: {"number": 7, "host": "Vlad"}}, name)
+            result = ({"snapshot": name, "version": 7, "owner": None}, rows)
+            h.done(h.begin(), result)
+            w.resize(820, 600)
+            app.processEvents()
+            self.assertEqual(w.rail.width(), 66)
+            self.assertEqual(h.table.horizontalScrollBar().maximum(), 0)
+            self.assertEqual(h.table.item(0, 0).text(), "Мир №7")
+
+            def badge():
+                return h.table.cellWidget(0, 4).findChild(QLabel).text()
+
+            self.assertEqual(badge(), "Актуальная")
+            with patch("world_history.webbrowser.open") as open_file:
+                h.table.cellWidget(0, 5).click()
+                open_file.assert_called_once_with("https://drive.google.com/file/d/test_id/view")
+            stale = h.begin()
+            h.done(h.begin(), RuntimeError("Нет сети"))
+            h.done(stale, result)
+            self.assertEqual(badge(), "Была актуальна")
+            self.assertIn("Нет сети", h.info.text())
+            self.assertIn("Копия от", h.updated.text())
+
+    def test_catalogue_refresh_and_github_outage(self):
+        with (
+            patch("world_history.CACHE"),
+            patch("world_history.sync.write_json"),
+            patch("world_history.sync.Register") as git,
+            patch("world_history.sync.Drive") as drive,
+            patch("world_history.threading.Thread") as thread,
+        ):
+            thread.side_effect = lambda target, daemon: Mock(start=target)
+            git.return_value.read.side_effect = RuntimeError("offline")
+            drive.return_value.versions.return_value = [
+                {"Name": "world-" + "b" * 32 + ".zip", "Size": 123, "ModTime": "2026-01-01T10:00:00Z"}
+            ]
+            w = self.make_panel()
+            w.navigate(5)
+            w.poll()
+            h = w.cloud.history
+            self.assertEqual(len(h.rows), 1)
+            self.assertFalse(h.rows[0]["current"])
+            self.assertIn("GitHub недоступен", h.info.text())
+            self.assertEqual(h.retry.interval(), 120000)
+            w.navigate(4)
+            h.check_visible()
+            drive.return_value.versions.assert_called_once()
+            with patch("cloud_tab.sync.Session") as session:
+                s = session.return_value
+                s.status.return_value = {"snapshot": None, "owner": None, "version": 0}
+                s.drive.versions.return_value = []
+                s.owned.return_value = False
+                w.cloud_steps.refresh.click()
+                w.poll()
+                s.drive.versions.assert_called_once()
+                self.assertFalse(h.loading)
+                self.assertEqual(h.rows, [])
+                self.assertIn("пока нет", h.info.text())
+
     def test_console_cannot_stop_local_as_cloud(self):
         w = self.make_panel()
         w.navigate(4)

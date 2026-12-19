@@ -3,38 +3,15 @@
 from math import sin
 from random import Random
 
-from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import (
     QColor,
-    QIcon,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPixmap,
-    QPolygon,
 )
 from PySide6.QtWidgets import QFrame
-
-
-def cube():
-    pix = QPixmap(48, 48)
-    pix.fill(Qt.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    for color, pts in [
-        ("#268673", [(3, 13), (24, 24), (24, 47), (3, 35)]),
-        ("#135b59", [(24, 24), (45, 13), (45, 35), (24, 47)]),
-        ("#49ce92", [(3, 13), (24, 24), (24, 32), (17, 28), (17, 33), (10, 29), (10, 25), (3, 21)]),
-        ("#2baa84", [(24, 24), (45, 13), (45, 21), (40, 24), (40, 29), (32, 33), (32, 28), (24, 32)]),
-        ("#90f6b6", [(3, 13), (24, 2), (45, 13), (24, 24)]),
-        ("#64dc9b", [(15, 10), (22, 6), (29, 10), (22, 14)]),
-        ("#64dc9b", [(26, 17), (33, 13), (40, 17), (33, 20)]),
-    ]:
-        p.setBrush(QColor(color))
-        p.drawPolygon(QPolygon([QPoint(*xy) for xy in pts]))
-    p.end()
-    return QIcon(pix)
 
 
 def landscape():
@@ -129,15 +106,131 @@ def landscape():
 
 
 class Banner(QFrame):
-    def __init__(self):
+    def __init__(self, cloud=False):
         super().__init__()
-        self.art = landscape()
-        self.setFixedHeight(164)
+        self.art = sky_island() if cloud else landscape()
+        self.setFixedHeight(156 if cloud else 178)
 
     def paintEvent(self, event):
         p = QPainter(self)
         path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), 15, 15)
+        path.addRoundedRect(QRectF(self.rect()), 10, 10)
         p.setClipPath(path)
         p.drawPixmap(self.rect(), self.art)
         p.end()
+
+
+def sky_island():
+    """A dusk panorama with a grove and a waterfall on a floating island."""
+    rng = Random(23)
+    image = QPixmap(432, 84)
+    p = QPainter(image)
+
+    def r(x, y, w, h, c):
+        p.fillRect(int(x), int(y), int(w), int(h), QColor(c))
+
+    sky = QLinearGradient(0, 0, 0, 84)
+    for t, col in [(0, "#2c2d62"), (0.43, "#7864b5"), (0.75, "#df90ab"), (1, "#ffb782")]:
+        sky.setColorAt(t, QColor(col))
+    p.fillRect(image.rect(), sky)
+    for _ in range(94):
+        x, y = rng.randint(140, 432), rng.randint(0, 38)
+        r(x, y, 1, 1, "#9bfffedf")
+        if x % 13 == 0:
+            r(x - 1, y, 3, 1, "#affffedf")
+            r(x, y - 1, 1, 3, "#affffedf")
+    for s, a in [(44, "#0dffe6bd"), (32, "#15ffe6bd"), (24, "#25ffe6bd"), (18, "#ffefcc")]:
+        r(378 - s // 2, 33 - s // 2, s, s, a)
+
+    def cloud(x, y, size, ink, low):
+        for dx, dy, w, h in [
+            (-7, 0, 28, 2),
+            (0, -2, 15, 2),
+            (6, -4, 7, 2),
+            (22, 0, 6, 1),
+            (-13, 3, 11, 1),
+        ]:
+            r(x + dx * size, y + dy * size, w * size, h * size, ink if dy <= 0 else low)
+        r(x - 3 * size, y + 2 * size, 20 * size, size, low)
+
+    for x, y, s in [
+        (209, 36, 1),
+        (257, 18, 1),
+        (395, 43, 1),
+        (363, 54, 1),
+        (196, 56, 2),
+        (404, 22, 2),
+        (278, 48, 1),
+    ]:
+        cloud(x, y, s, "#6dad96d9", "#89feb4bc")
+    for j, col in enumerate(["#78649e", "#504d85", "#383863"]):
+        for x in range(134, 432, 2):
+            h = round(58 + 9 * j + 5 * sin(x * 0.13) + 7 * sin(x * 0.065 + j * 1.6) + rng.randint(-1, 1))
+            r(x, h, 2, 84 - h, col)
+    for x, y, s in [(224, 64, 2), (371, 68, 2), (413, 61, 1), (276, 72, 1)]:
+        cloud(x, y, s, "#957a71b4", "#868374ae")
+
+    def land(x, y, w, depth):
+        for i in range(-w, w, 3):
+            off = abs(i) / w
+            h = int((1 - off**1.5) * depth * rng.uniform(0.68, 1.08)) + 3
+            col = rng.choice(
+                ["#42345c", "#513d63", "#3c3657", "#343053"]
+                if i < 0
+                else ["#222439", "#2d2745", "#292846"]
+            )
+            r(x + i, y, 3, h, col)
+            r(x + i, y, 3, rng.randint(3, 6), "#76505c" if i < 0 else "#462e45")
+            r(x + i, y - 1, 3, rng.choice([2, 3, 4]), "#459679" if i < 0 else "#2c7058")
+            r(x + i, y - 2, 3, 1, "#96cc74" if i < 0 else "#6caf66")
+            if h > 10:
+                r(x + i + 1, y + 7, 2, 2, rng.choice(["#605473", "#443858", "#332f51"]))
+            if i % 2 == 0:
+                r(x + i, y - 4, 1, 2, "#90bc67")
+
+    def tree(x, y, h):
+        r(x - 2, y - h, 4, h, "#4e3439")
+        r(x - 2, y - h, 1, h, "#8e5852")
+        for dx, dy, w, k in [(-9, 0, 17, 6), (-12, -5, 24, 7), (-8, -10, 17, 6), (-5, -13, 10, 5)]:
+            r(x + dx, y - h + dy, w, k, "#145354")
+            r(x + dx, y - h + dy, w - 5, k - 2, "#267054")
+            r(x + dx, y - h + dy, w, 2, "#55a763")
+            r(x + dx + w - 4, y - h + dy, 4, k - 1, "#478a5a")
+            r(x + dx + w - 4, y - h + dy, 4, 2, "#95c56b")
+            for _ in range(6):
+                r(
+                    x + dx + rng.randrange(w - 1),
+                    y - h + dy + rng.randrange(k - 1),
+                    2,
+                    2,
+                    rng.choice(["#244e4a", "#368359", "#579456"]),
+                )
+
+    land(247, 46, 16, 12)
+    land(407, 47, 19, 15)
+    tree(409, 45, 7)
+    land(322, 46, 39, 30)
+    r(291, 40, 44, 4, "#644355")
+    r(291, 38, 44, 3, "#4f965c")
+    r(291, 38, 44, 1, "#b1ce66")
+    tree(301, 38, 10)
+    tree(319, 38, 17)
+    tree(344, 44, 9)
+    for x, y in [(289, 44), (310, 38), (328, 38), (351, 44), (356, 44), (337, 44)]:
+        r(x, y - 3, 1, 3, "#266451")
+        r(x - 1, y - 3, 2, 1, "#ffd28f")
+    for i, c in enumerate(["#376fb1", "#3689c3", "#69c5df", "#509ad5", "#3872ac", "#2d5a9e"]):
+        r(329 + i, 43, 1, 42, c)
+        for k in range(2):
+            r(329 + i, rng.randint(44, 76), 1, 3, "#ab8ae2ff")
+    for y in range(68, 84):
+        r(310, y, 44, 1, QColor(70, 65, 112, (y - 68) * 12))
+    for x, y in [(276, 55), (353, 65), (290, 66), (366, 53), (280, 63)]:
+        r(x, y, 3, 3, "#372e56")
+        r(x, y, 3, 1, "#66577a")
+    fade = QLinearGradient(0, 0, 432, 0)
+    for t, c in [(0, "#19191f"), (0.26, "#1c1c25"), (0.45, "#eb28253a"), (0.68, "#0028253a")]:
+        fade.setColorAt(t, QColor(c))
+    p.fillRect(image.rect(), fade)
+    p.end()
+    return image

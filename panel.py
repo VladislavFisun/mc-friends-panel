@@ -86,8 +86,14 @@ class Panel(QWidget, Interface, Training):
             }[name]
         )
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "nav_names"):
+            self.adjust_sidebar()
+
     def navigate(self, i):
         self.tabs.button(i).setChecked(True)
+        self.page_name.setText(self.page_names[i])
         self.stack.setCurrentIndex(i)
         self.stack.currentWidget().verticalScrollBar().setValue(0)
         if i == 1:
@@ -96,6 +102,8 @@ class Panel(QWidget, Interface, Training):
             self.reload_mods()
         elif i == 3:
             self.reload_archives()
+        elif i == 5 and not self.busy:
+            self.cloud.history.load()
         self.reset_feedback()
         if self.demo:
             self.mark_goal()
@@ -116,7 +124,7 @@ class Panel(QWidget, Interface, Training):
             self.feedback_line.setText(self.busy)
         else:
             self.feedback_line.setText(
-                "Наведите на серую кнопку или нажмите её, чтобы узнать причину.     •     F1 открывает обучение."
+                "Наведите на серую кнопку, чтобы узнать причину.     ·     F1   Обучение"
             )
 
     def select_mode(self, i):
@@ -307,7 +315,9 @@ class Panel(QWidget, Interface, Training):
             self.backup_btn.reason
             or "Сохраните копию перед установкой модов. Самая новая копия вверху списка."
         )
-        self.copy_backup.limit("Выберите копию в списке." if not self.archive_list.selectedItems() else "")
+        self.copy_backup.limit(
+            "Выберите копию в списке." if not self.archive_list.selectedItems() else ""
+        )
         console_wait = (
             wait
             if live or self.failed or self.demo
@@ -380,7 +390,9 @@ class Panel(QWidget, Interface, Training):
         ]
 
     def reload_mods(self):
-        jars = ["MoreTrees.jar", "ServerTools.jar"] if self.demo else [p.name for p in files.common_jars()]
+        jars = (
+            ["MoreTrees.jar", "ServerTools.jar"] if self.demo else [p.name for p in files.common_jars()]
+        )
         existing = {
             self.jarlist.item(i).text(): self.jarlist.item(i).checkState()
             for i in range(self.jarlist.count())
@@ -438,7 +450,9 @@ class Panel(QWidget, Interface, Training):
         nick = self.nick.text().strip() if action == "add" else self.people.selectedItems()[0].text()
         if (
             action == "remove"
-            and QMessageBox.question(self, "Белый список", f"Убрать {nick} из списка допущенных игроков?")
+            and QMessageBox.question(
+                self, "Белый список", f"Убрать {nick} из списка допущенных игроков?"
+            )
             != QMessageBox.Yes
         ):
             return
@@ -518,6 +532,8 @@ class Panel(QWidget, Interface, Training):
                 self.process_line(data)
             elif event == "cloud":
                 self.cloud.done(*data)
+            elif event == "history":
+                self.cloud.history.done(*data)
             elif event == "cloud_info":
                 self.cloud.message.setText(data)
                 self.note(data)
@@ -688,6 +704,8 @@ if __name__ == "__main__":
         panel = Panel()
         if "--cloud" in sys.argv:
             panel.navigate(4)
+        elif "--versions" in sys.argv:
+            panel.navigate(5)
         panel.show()
         if "--start" in sys.argv:
             QTimer.singleShot(300, panel.start)

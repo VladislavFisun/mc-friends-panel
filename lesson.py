@@ -117,7 +117,7 @@ class Training:
             )
             refresh(widget)
         if self.stack.currentIndex() != page:
-            self.feedback("Чтобы продолжить, откройте вкладку «" + self.tabs.button(page).text() + "».")
+            self.feedback("Чтобы продолжить, откройте вкладку «" + self.page_names[page] + "».")
         elif expected:
             QTimer.singleShot(0, self, self.reveal_action)
 

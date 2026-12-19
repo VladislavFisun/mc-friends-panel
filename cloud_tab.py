@@ -6,7 +6,10 @@ from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox, QWidget
 
 import cloud_sync as sync
 import files
+from scenery import Banner
+from symbols_ui import icon
 from ui import box, card, label, row
+from world_history import History
 
 
 class ConsoleCloudSteps:
@@ -30,7 +33,7 @@ class ConsoleCloudSteps:
             "meta",
             wrap=True,
         )
-        actions = row(body, 8)
+        actions = row(body, 6)
 
         def step(title, width):
             column = box(gap=5)
@@ -38,7 +41,9 @@ class ConsoleCloudSteps:
             label(column, title, "sub")
             return column
 
-        self.refresh = p.btn(step("2   Проверка", 20), "Обновить статус", lambda: p.cloud.refresh.click())
+        self.refresh = p.btn(
+            step("2   Проверка", 20), "Обновить статус", lambda: p.cloud.refresh.click()
+        )
         self.start = p.btn(
             step("3   Запуск", 30), "Получить мир и запустить", lambda: p.cloud.take.click(), "primary"
         )
@@ -79,9 +84,7 @@ class ConsoleCloudSteps:
                 status, hint = "Сохранение", "Не закрывайте панель до подтверждения передачи."
             elif p.ready:
                 status = "Игра идёт"
-                hint = (
-                    "В Minecraft выберите «Сетевая игра» → «Прямое подключение» и вставьте адрес из шага 4."
-                )
+                hint = "В Minecraft выберите «Сетевая игра» → «Прямое подключение» и вставьте адрес из шага 4."
             else:
                 status, hint = (
                     "Запуск Forge",
@@ -126,55 +129,72 @@ class CloudTab:
         self.published = False
         self.lock = threading.Lock()
         self.original = (files.SERVER, files.MODS, files.CONFIG, files.BACKUPS)
-        head = card(area)
-        line = row(head)
-        label(line, "Общий мир   /   PoC", "title", 1)
-        p.btn(line, "GitHub", lambda: webbrowser.open(sync.REPO[:-4]), "quiet")
-        p.btn(line, "Google Drive", self.open_drive, "quiet")
-        self.refresh = p.btn(line, "Обновить статус", lambda: self.submit("status"))
-        label(
-            head,
-            "Это отдельный мир для проверки передачи. Ваш обычный мир остаётся на этом ПК. Одновременно играть можно на одном хосте.",
-            wrap=True,
-        )
-        self.info = label(
-            head, "Нажмите «Обновить статус», чтобы проверить, кто сейчас ведёт игру.", "sub", wrap=True
-        )
-        self.message = label(head, "", "ok", wrap=True)
-        body = card(area, 1)
-        top = row(body)
-        label(top, "Запуск на этом ПК", "title", 1)
-        self.address = p.btn(top, "Копировать адрес", self.copy_address, "copy")
-        name = row(body)
+        area.setSpacing(13)
+        banner = Banner(cloud=True)
+        area.addWidget(banner)
+        cover = box(banner, pad=20, gap=5)
+        label(cover, "Облачный мир", "hero")
+        self.info = label(cover, "Общий мир для игры по очереди", "sub", wrap=True)
+        cover.addStretch()
+        buttons = row(cover, 8)
+        self.take = p.btn(buttons, "Получить мир и запустить", lambda: self.submit("take"), "primary")
+        self.take.setIcon(icon("play", "#f6f5ff"))
+        self.finish = p.btn(buttons, "Остановить и передать", p.stop, "danger")
+        self.retry = p.btn(buttons, "Повторить отправку", lambda: self.submit("publish"), "primary")
+        self.cancel = p.btn(buttons, "Освободить без отправки", self.cancel_session, "danger")
+        self.refresh = p.btn(buttons, "Обновить статус", lambda: self.submit("status"))
+        buttons.addStretch()
+        options = card(area, pad=14)
+        options.setSpacing(8)
+        name = row(options, 10)
         label(name, "Имя хоста", "sub")
         self.name = QLineEdit(placeholderText="Например Vlad")
         self.name.setMaxLength(24)
+        self.name.setMaximumWidth(185)
         self.name.setText("Vlad")
         name.addWidget(self.name, 1)
         self.public = QCheckBox("Открыть для друзей через e4mc")
         self.public.setStyleSheet(
-            "QCheckBox::indicator {width:16px;height:16px;border:2px solid #7990aa;border-radius:4px;background:#0f1824} QCheckBox::indicator:checked {background:#6ce3af;border:2px solid #aaffdf;}"
+            "QCheckBox::indicator {width:14px;height:14px;border:1px solid #838393;border-radius:4px;background:#141419} QCheckBox::indicator:checked {background:#9e92ff;border:2px solid #e4ddff;}"
         )
-        name.addWidget(self.public)
-        self.public.setChecked(False)
         self.public.toggled.connect(
             lambda checked: self.public.setText(
                 "Доступ через e4mc включён" if checked else "Открыть для друзей через e4mc"
             )
         )
-        label(
-            body,
-            "Имя хоста отображается в закрытом репозитории. Для входа с этого ПК используйте 127.0.0.1:25566. При игре через интернет отправляйте адрес только друзьям. Проверка Microsoft выключена.",
-            wrap=True,
+        name.addWidget(self.public)
+        name.addStretch()
+        self.address = p.btn(name, "Копировать адрес", self.copy_address, "copy")
+        self.address.setIcon(icon("copy"))
+        self.detail = label(options, "", "meta", wrap=True)
+        self.message = label(options, "", "ok", wrap=True)
+        self.message.hide()
+        self.history = History(self, area)
+        bottom = row(area)
+        label(bottom, "Хранилище", "meta")
+        p.btn(bottom, "Google Drive", self.open_drive, "quiet").setIcon(icon("external"))
+        bottom.addStretch()
+        p.btn(bottom, "GitHub", lambda: webbrowser.open(sync.REPO[:-4]), "quiet").setIcon(
+            icon("external")
         )
-        body.addStretch()
-        self.detail = label(body, "", "meta", wrap=True)
-        buttons = row(body)
-        self.take = p.btn(buttons, "Получить мир и запустить", lambda: self.submit("take"), "primary", 1)
-        self.finish = p.btn(buttons, "Остановить и передать", p.stop, "danger", 1)
-        self.retry = p.btn(buttons, "Повторить отправку", lambda: self.submit("publish"), "primary")
-        self.cancel = p.btn(buttons, "Освободить без отправки", self.cancel_session, "danger")
+        self.public.toggled.connect(self.update)
         self.name.textChanged.connect(self.update)
+        self.update()
+
+    def accept_catalog(self, state):
+        if self.p.running or self.p.busy or self.mine:
+            return
+        if self.state and self.state.get("at", "") > state.get("at", ""):
+            return
+        self.state = state
+        if self.session is None:
+            self.session = sync.Session()
+        self.mine = self.session.owned(state)
+        if self.mine:
+            self.saved = (
+                json.loads(self.session.ticket.read_text("utf8"))["stage"] == "ready"
+                and (self.session.server / "world/level.dat").exists()
+            )
         self.update()
 
     def open_drive(self):
@@ -194,7 +214,11 @@ class CloudTab:
         self.cancel.setVisible(self.mine and not self.live)
         self.retry.limit(waiting)
         self.cancel.limit(waiting)
-        self.refresh.limit(waiting or ("Сеанс уже открыт на этом ПК." if self.live else ""))
+        self.refresh.limit(
+            waiting
+            or ("Сеанс уже открыт на этом ПК." if self.live else "")
+            or ("Идёт обновление списка версий." if self.history.loading else "")
+        )
         self.take.limit(
             waiting
             or (
@@ -218,16 +242,23 @@ class CloudTab:
             if self.state.get("address"):
                 text += "    ·    " + self.state["address"]
             self.info.setText(text)
+        self.message.setVisible(bool(self.message.text()) and not self.live)
         self.detail.setText(
-            waiting
-            or (
-                "Обычный сервер будет доступен после завершения передачи. Не закрывайте программу во время отправки."
-                if self.live
-                else "У вас остался незавершённый сеанс. Проверьте локальную копию перед освобождением."
-                if self.mine
-                else self.take.reason
-                or "Панель загрузит последнюю проверенную копию. После остановки она сохранит новую версию в Google Drive и освободит мир."
+            (
+                "Мир запущен на этом ПК. Для входа используйте 127.0.0.1:25566."
+                if p.ready
+                else "Идёт сохранение мира…"
+                if p.stopping
+                else "Запускаем Forge…"
             )
+            if self.live
+            else "Проверьте локальную копию перед освобождением сеанса."
+            if self.mine
+            else "Остановите обычный сервер, чтобы запустить облачный."
+            if p.running
+            else "Проверка Microsoft выключена. Передавайте адрес только друзьям."
+            if self.public.isChecked()
+            else "Отдельный мир на 127.0.0.1:25566. При остановке сохранение автоматически передаётся в Google Drive."
         )
         p.cloud_steps.update(self)
 
@@ -274,6 +305,10 @@ class CloudTab:
             "publish": "Загружаем мир и проверяем копию. Дождитесь завершения…",
             "release": "Освобождаем сеанс…",
         }[op]
+        if op == "status":
+            seq = self.history.begin()
+        else:
+            self.history.invalidate()
         p.busy = msg
         self.error = ""
         self.published = False
@@ -294,7 +329,8 @@ class CloudTab:
                         state = s.take(name)
                     elif op == "status":
                         state = s.status()
-                        s.drive.check()
+                        publications = s.git.publications("FETCH_HEAD") if state.get("snapshot") else {}
+                        rows = sync.version_rows(s.drive.versions(), publications, state.get("snapshot"))
                     elif op == "publish":
                         state = s.publish()
                     else:
@@ -303,6 +339,9 @@ class CloudTab:
             except Exception as exc:
                 result = (op, exc)
             p.events.put(("cloud", result))
+            if op == "status":
+                catalog = result[1] if isinstance(result[1], Exception) else (state, rows)
+                p.events.put(("history", (seq, catalog)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -356,5 +395,7 @@ class CloudTab:
             elif p.stack.currentIndex() == 5:
                 p.navigate(0)
         p.controls()
+        if not p.closing and op in ("publish", "release") and p.stack.currentIndex() == 5:
+            self.history.load(force=True)
         if p.closing and op == "publish":
             p.close()

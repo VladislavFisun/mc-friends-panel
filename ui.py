@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -16,56 +16,69 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from scenery import Banner, cube
+from scenery import Banner
+from symbols_ui import block, icon
 
 STYLE = """
-QWidget {font: 14px "Segoe UI"; color:#edf4fa; background:transparent;}
-QWidget#root, QScrollArea {background:#0d141e; border:0}
-QFrame#card {background:#15202e; border:1px solid #253345; border-radius:14px;}
-QFrame#tour {background:#222841; border:1px solid #626399; border-radius:12px;}
-QLabel#brand {font-size:21px;font-weight:700}
-QLabel#hero {font-size:30px;font-weight:700}
-QLabel#title {font-size:18px;font-weight:600}
-QLabel#sub {font-size:15px;font-weight:600;}
-QLabel#muted {color:#b4c3d5}
-QLabel#meta {font-size:13px;color:#a6b8cf}
-QLabel#eyebrow {color:#80e7bc; font-size:12px; font-weight:700; letter-spacing:1.6px}
-QLabel#ok {color:#72e8b3; font-weight:600;}
-QLabel#warning {color:#ffcf94}
-QLabel#value {font: 15px "Consolas";color:#ecf5ff}
-QLabel#badge {font-weight:600; color:#b8c8db; background:#1b2838; padding:6px 12px;border-radius:12px}
-QPushButton {font-weight:600;background:#26384d;color:#eef6ff;border:2px solid transparent;
-             border-radius:8px;padding:7px 13px;min-height:18px;}
-QPushButton:hover {background:#354d65}
-QPushButton:pressed {background:#1b2c3d}
-QPushButton#primary {background:#6ce3af;color:#082c26}
-QPushButton#primary:hover {background:#95f0c7}
-QPushButton#danger {background:#492a36;color:#ffb5af}
-QPushButton#danger:hover {background:#673441}
-QPushButton#quiet {background:transparent;color:#a8cee9;padding:5px 8px}
-QPushButton#quiet:hover {background:#243549}
-QPushButton#copy {background:#21344a; color:#c8e5ff; padding:4px 10px;font-size:13px}
-QPushButton#copy:hover {background:#33526c}
-QPushButton#tab {background:transparent;color:#b1c0d3;padding:10px 19px;border-radius:0;font-size:15px}
-QPushButton#tab:hover {color:#eef5ff;background:#172333}
-QPushButton#tab:checked {color:#7ceaba;border-bottom:3px solid #6ce3af}
-QPushButton#mode {padding:8px;font-size:14px;background:#1c2a3a;color:#c1d0df;}
-QPushButton#mode:checked {color:#83edbf;background:#183731;border:1px solid #459e80;}
-QPushButton#learn {background:#2c3457;color:#d9d5ff;}
-QPushButton#learn:hover {background:#404973;}
-QPushButton[blocked="true"], QPushButton#copy[blocked="true"], QPushButton#primary[blocked="true"], QPushButton#danger[blocked="true"] {background:#202c3b;color:#9badbe;}
+QWidget {font:14px "Segoe UI";color:#e7e7ed;background:transparent;}
+QWidget#root,QScrollArea {background:#121215;border:0}
+QFrame#rail {background:#101012;border-right:1px solid #27272c}
+QFrame#topbar {background:#141417;border-bottom:1px solid #2a2a2e}
+QFrame#card {background:#19191d;border:1px solid #2b2b31;border-radius:10px}
+QFrame#tour {background:#20202c;border:1px solid #494566;border-radius:8px}
+QLabel#brand {font-size:15px;font-weight:650}
+QLabel#hero {font-size:29px;font-weight:650;color:#fff;letter-spacing:-.7px}
+QLabel#title {font-size:18px;font-weight:600;letter-spacing:-.3px}
+QLabel#sub {font-size:14px;font-weight:600}
+QLabel#muted {color:#b4b4c0}
+QLabel#meta {font-size:13px;color:#a6a6b0}
+QLabel#section {font-size:12px;color:#898994;font-weight:600;padding:0 10px}
+QLabel#eyebrow {color:#c4beff;font-size:12px;font-weight:600;letter-spacing:1.4px}
+QLabel#ok {color:#86dcb2;font-weight:550}
+QLabel#warning {color:#e5ba86}
+QLabel#value {font:14px "Consolas";color:#eeeeff}
+QLabel#badge {font-size:13px;font-weight:500;color:#b8b8c2;padding:4px 8px}
+QLabel#count {font-size:12px;color:#bcbccd;background:#28282e;border-radius:5px;padding:2px 6px}
+QLabel#current {font-size:12px;font-weight:600;color:#97e9ba;background:#1b382e;border:1px solid #2c5140;border-radius:6px;padding:0 8px}
+QLabel#past {font-size:13px;color:#94949f;padding:0 4px}
+QPushButton {font-weight:550;background:#26262d;color:#e3e3ed;border:1px solid #393942;
+             border-radius:6px;padding:6px 12px;min-height:18px;}
+QPushButton:hover {background:#303037;border-color:#494951}
+QPushButton:pressed {background:#1b1b20}
+QPushButton#primary {background:#7065de;color:white;border:1px solid #9189ef}
+QPushButton#primary:hover {background:#8175ee}
+QPushButton#danger {background:#392229;color:#ffb5af;border-color:#603439}
+QPushButton#danger:hover {background:#55313c}
+QPushButton#quiet {background:transparent;border-color:transparent;color:#afafbd;padding:5px 8px}
+QPushButton#quiet:hover,QPushButton#openFile:hover {background:#27272c;color:white}
+QPushButton#openFile {padding:2px;margin:6px;background:transparent;border:none}
+QPushButton#copy {background:#222228; color:#d5d5e0; padding:4px 10px;font-size:13px}
+QPushButton#copy:hover {background:#303038}
+QPushButton#tab,QPushButton#railLink {text-align:left;background:transparent;color:#b9b9c3;padding:8px 10px;border:1px solid transparent;font-size:14px;font-weight:450}
+QPushButton#tab:hover,QPushButton#railLink:hover {color:#efeff6;background:#1e1e23}
+QPushButton#tab:checked {color:#eeedff;background:#282733;border-color:#353444;font-weight:600}
+QPushButton#mode {padding:8px;font-size:14px;background:#1c1c22;color:#b5b5c5;}
+QPushButton#mode:checked {color:#dbd6ff;background:#2c2947;border:1px solid #7167bd;}
+QPushButton#learn {background:#292641;color:#d9d5ff;}
+QPushButton#learn:hover {background:#404173;}
+QPushButton[blocked="true"], QPushButton#copy[blocked="true"], QPushButton#primary[blocked="true"], QPushButton#danger[blocked="true"] {background:#202025;color:#878792;border:1px solid #2c2c32;}
 QPushButton[blocked="true"]:hover, QPushButton#copy[blocked="true"]:hover, QPushButton#primary[blocked="true"]:hover, QPushButton#danger[blocked="true"]:hover {border-color:#d6af87}
-QPushButton:focus, QLineEdit:focus, QListWidget:focus, QPlainTextEdit:focus {border:2px solid #94baef}
-QPushButton[guide="true"], QLineEdit[guide="true"], QListWidget[guide="true"] {border:2px solid #f4cd73;}
-QLineEdit, QListWidget, QPlainTextEdit {background:#0f1824;border-radius:8px;border:2px solid #263749;
-            padding:7px 10px; selection-background-color:#255f54; selection-color:white;}
-QPlainTextEdit {font:14px "Consolas"; color:#cbdbeb}
+QPushButton:focus, QLineEdit:focus, QListWidget:focus, QPlainTextEdit:focus {border:1px solid #9a92f2}
+QPushButton[guide="true"], QPushButton#primary[guide="true"], QLineEdit[guide="true"], QListWidget[guide="true"] {border:2px solid #f4cd73;}
+QLineEdit, QListWidget, QPlainTextEdit {background:#121215;border-radius:6px;border:1px solid #363640;
+            padding:6px 10px; selection-background-color:#494473; selection-color:white;}
+QPlainTextEdit {font:14px "Consolas"; color:#c5c6da}
 QListWidget::item {padding:7px 5px;border-radius:5px}
-QListWidget::item:selected {background:#204b48;color:#e3fff5}
-QListWidget::item:hover {background:#213448}
-QToolTip {color:#fff3dc;background:#2c3546;border:1px solid #61748a;padding:7px;font:14px "Segoe UI";}
-QScrollBar:vertical {background:#111b26;width:12px;margin:0;}
-QScrollBar::handle:vertical {background:#3e536a;min-height:24px;border-radius:5px}
+QListWidget::item:selected {background:#343052;color:#efefff}
+QListWidget::item:hover {background:#27272f}
+QTableWidget {border:1px solid #2f2f36;border-radius:8px;background:#17171b;outline:none}
+QTableWidget::item {color:#dcdce7;padding:0 10px;border-bottom:1px solid #28282e;}
+QTableWidget::item:hover {background:#202027;}
+QHeaderView {background:#1c1c22;border:0}
+QHeaderView::section {color:#9e9ea9;background:#1e1e24;border:0;border-bottom:1px solid #303036;font-size:13px;font-weight:500;padding:8px 10px;}
+QToolTip {color:#ededf3;background:#24242b;border:1px solid #4f4f58;padding:7px;font:14px "Segoe UI";}
+QScrollBar:vertical {background:#141417;width:9px;margin:0;}
+QScrollBar::handle:vertical {background:#404048;min-height:24px;border-radius:4px}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0}
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent}
 """
@@ -160,28 +173,41 @@ class Interface:
 
     def setup(self):
         self.setObjectName("root")
-        self.setWindowIcon(cube())
+        self.setWindowIcon(block())
         self.setWindowTitle("Обучение  /  Сервер друзей" if self.demo else "Minecraft  /  Сервер друзей")
         self.setMinimumSize(820, 540)
         screen = self.screen().availableGeometry()
-        self.resize(min(1020, screen.width() - 48), min(810 if self.demo else 700, screen.height() - 64))
+        self.resize(min(1190, screen.width() - 48), min(865 if self.demo else 790, screen.height() - 64))
         self.setStyleSheet(STYLE)
-        base = box(self, gap=0)
-        head = row(base, 12)
-        head.setContentsMargins(26, 18, 26, 12)
-        label(head).setPixmap(self.windowIcon().pixmap(38, 38))
-        label(head, "Сервер друзей", "brand")
+        shell = box(self, horizontal=True, gap=0)
+        self.rail = QFrame()
+        self.rail.setObjectName("rail")
+        self.rail.setFixedWidth(204)
+        shell.addWidget(self.rail)
+        tabs = box(self.rail, pad=12, gap=3)
+        brand = row(tabs, 8)
+        brand.setContentsMargins(6, 5, 0, 14)
+        label(brand).setPixmap(block().pixmap(32, 32))
+        self.brand = label(brand, "Сервер друзей", "brand", 1)
+        self.sections = []
+        self.page_names = []
+        base = box(gap=0)
+        shell.addLayout(base, 1)
+        header = QFrame()
+        header.setObjectName("topbar")
+        base.addWidget(header)
+        head = box(header, horizontal=True, gap=10)
+        head.setContentsMargins(18, 9, 20, 9)
+        self.collapse = self.btn(head, "", self.toggle_side, "quiet")
+        self.collapse.setIcon(icon("panel"))
+        self.collapse.setToolTip("Свернуть или развернуть меню")
+        label(head, "Сервер", "meta")
+        label(head, "/", "meta")
+        self.page_name = label(head, "", "sub", 1)
         self.status = label(head, "", "badge")
-        head.addStretch()
-        if not self.demo:
-            self.version = self.btn(head, "Скопировать версию", self.copy_version, "copy")
-            self.version.setToolTip("Скопировать версию Minecraft и Forge")
-            self.btn(head, "Обучение   F1", self.learn, "learn")
-            self.btn(head, "Справка", self.help, "quiet")
-        else:
-            label(head, "ТРЕНИРОВКА   /   Мир и файлы не изменятся", "ok")
-        tabs = row(base, 4)
-        tabs.setContentsMargins(24, 0, 24, 0)
+        self.links = []
+        self.sidebar_preference = True
+        self.nav_names = []
         self.tabs = QButtonGroup(self)
         pages = [
             ("Главная", self.home),
@@ -193,14 +219,43 @@ class Interface:
         if not self.demo:
             pages.append(("Облако", self.cloud_page))
         for i, (name, _) in enumerate(pages):
-            b = QPushButton(name)
+            if i in (0, 3):
+                tabs.addSpacing(10)
+                self.sections.append(
+                    label(tabs, "Управление" if i == 0 else "Данные и сеансы", "section")
+                )
+                tabs.addSpacing(4)
+            key = ("home", "people", "cube", "archive", "term", "cloud")[i]
+            b = QPushButton(icon(key), "  " + name)
+            self.page_names.append(name)
             b.setObjectName("tab")
             b.setCursor(Qt.PointingHandCursor)
             b.setCheckable(True)
+            b.setToolTip(name)
+            b.setAccessibleName(name)
             tabs.addWidget(b)
             self.tabs.addButton(b, i)
+            self.nav_names.append((b, name))
         tabs.addStretch()
         self.tabs.idClicked.connect(self.navigate)
+        if not self.demo:
+            for title, key, fn in [
+                ("Обучение   F1", "learn", self.learn),
+                ("Справка", "book", self.help),
+            ]:
+                link = self.btn(tabs, "  " + title, fn, "railLink")
+                link.setIcon(icon(key))
+                link.setToolTip(title)
+                self.nav_names.append((link, title))
+            tabs.addSpacing(8)
+            self.version = self.btn(tabs, "  Forge  1.20.1", self.copy_version, "railLink")
+            self.version.setIcon(icon("copy"))
+            self.version.setToolTip("Скопировать версию Minecraft и Forge")
+            self.version.setAccessibleName("Скопировать версию")
+            self.nav_names.append((self.version, "Forge  1.20.1"))
+        else:
+            label(head, "Учебный режим", "ok")
+        self.adjust_sidebar()
         self.lesson_controls = []
         if self.demo:
             holder = box()
@@ -226,7 +281,7 @@ class Interface:
             scroll.setWidget(page)
             page.setAutoFillBackground(False)
             area = box(page, gap=16)
-            area.setContentsMargins(24, 18, 24, 6)
+            area.setContentsMargins(24, 20, 24, 6)
             create(area)
             self.stack.addWidget(scroll)
         self.feedback_line = label(base, "", "meta")
@@ -234,6 +289,21 @@ class Interface:
         self.feedback_line.setWordWrap(True)
         self.feedback_timer = QTimer(self, singleShot=True)
         self.feedback_timer.timeout.connect(self.reset_feedback)
+
+    def toggle_side(self):
+        self.sidebar_preference = not self.sidebar_preference
+        self.adjust_sidebar()
+
+    def adjust_sidebar(self):
+        expand = self.sidebar_preference and self.width() >= 1010
+        self.rail.setFixedWidth(204 if expand else 66)
+        self.brand.setVisible(expand)
+        for lbl in self.sections:
+            lbl.setVisible(expand)
+        for link, name in self.nav_names:
+            link.setText("  " + name if expand else "")
+            link.setIconSize(QSize(18, 18))
+        self.collapse.setVisible(self.width() >= 1010)
 
     def cloud_page(self, area):
         from cloud_tab import CloudTab
@@ -267,6 +337,7 @@ class Interface:
         self.launch_card.addStretch(1)
         self.security = label(self.launch_card, kind="warning", wrap=True)
         self.start_btn = self.btn(self.launch_card, "Запустить сервер", self.start, "primary")
+        self.start_btn.setIcon(icon("play", "#ffffff"))
         self.stop_btn = self.btn(self.launch_card, "Остановить и сохранить", self.stop, "danger")
         net = card(group, 54)
         top = row(net)
@@ -308,7 +379,9 @@ class Interface:
         bottom = row(cardbox)
         self.player_count = label(bottom, "", "sub", 1)
         self.copy_nick = self.btn(
-            bottom, "Копировать ник", lambda: self.copy(self.people.currentItem().text(), "Ник скопирован")
+            bottom,
+            "Копировать ник",
+            lambda: self.copy(self.people.currentItem().text(), "Ник скопирован"),
         )
         self.remove = self.btn(bottom, "Убрать из списка", lambda: self.whitelist("remove"), "danger")
         self.player_hint = label(cardbox, kind="meta", wrap=True)
@@ -359,7 +432,11 @@ class Interface:
         self.archive_list.itemSelectionChanged.connect(self.controls)
         foot = row(body)
         label(
-            foot, "Копия содержит мир, настройки, моды и белый список. Храните её у себя.", "meta", 1, True
+            foot,
+            "Копия содержит мир, настройки, моды и белый список. Храните её у себя.",
+            "meta",
+            1,
+            True,
         )
         self.copy_backup = self.btn(foot, "Копировать путь", self.copy_path, "copy")
 

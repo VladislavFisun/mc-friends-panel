@@ -12,6 +12,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -102,6 +103,26 @@ class Register:
         self.git("push", "--quiet", self.remote, commit + ":" + REF)
         return state
 
+    def publications(self, rev):
+        """Read only world.json from each revision with one Git batch, newest first."""
+        if not rev:
+            return {}
+        commits = self.git("rev-list", "--first-parent", rev).splitlines()
+        requests = "".join(f"{sha}:world.json\n" for sha in commits).encode()
+        records = self.git("cat-file", "--batch", stdin=requests).encode()
+        start = 0
+        history = {}
+        for _ in commits:
+            header_end = records.index(b"\n", start)
+            length = int(records[start:header_end].split()[-1])
+            start = header_end + 1
+            data = json.loads(records[start : start + length])
+            start += length + 1
+            if data.get("snapshot") and data.get("by"):
+                # Later host changes also reference this file. Keep its original publication.
+                history[data["snapshot"]] = {"number": data["version"], "host": data["by"]}
+        return history
+
 
 class Drive:
     def __init__(self, folder=None):
@@ -109,12 +130,12 @@ class Drive:
         if not re.fullmatch("[a-zA-Z0-9_-]{10,150}", self.folder):
             raise ValueError("Не настроена папка Google Drive.")
 
-    def rc(self, *args):
+    def rc(self, *args, listing=False):
         if not CFG.exists():
             raise RuntimeError("Подключите Google Drive на этом компьютере.")
         if not RCLONE.exists():
             raise RuntimeError("Установите rclone с помощью python setup_poc.py.")
-        for delay in (6, 15, 30, 45, None):
+        for delay in (None,) if listing else (6, 15, 30, 45, None):
             try:
                 return run(
                     [
@@ -131,7 +152,7 @@ class Drive:
                         "ERROR",
                         *args,
                     ],
-                    timeout=600,
+                    timeout=20 if listing else 600,
                     desc="Google Drive",
                 )
             except (BlockingIOError, FileNotFoundError):
@@ -142,11 +163,52 @@ class Drive:
     def check(self):
         self.rc("lsf", "friends:", "--max-depth", "1")
 
+    def versions(self):
+        # Metadata only. Never fetch the ZIPs when opening the history.
+        return json.loads(
+            self.rc(
+                "lsjson",
+                "friends:",
+                "--files-only",
+                "--max-depth",
+                "1",
+                "--include",
+                "world-*.zip",
+                listing=True,
+            )
+        )
+
     def upload(self, source, name):
         self.rc("copyto", "--immutable", source, "friends:" + name)
 
     def download(self, name, target):
         self.rc("copyto", "friends:" + name, target)
+
+
+def version_rows(items, publications, current):
+    archives = [
+        item
+        for item in items
+        if not item.get("IsDir") and re.fullmatch(r"world-[0-9a-f]{32}\.zip", item.get("Name", ""))
+    ]
+    counts = Counter(item["Name"] for item in archives)
+    rows = []
+    for item in archives:
+        name = item["Name"]
+        record = publications.get(name, {})
+        rows.append(
+            {
+                "name": name,
+                "id": item.get("ID", ""),
+                "size": item["Size"],
+                "date": item["ModTime"],
+                "number": record.get("number", 0),
+                "host": record.get("host", "—"),
+                "duplicate": counts[name] > 1,
+                "current": name == current and counts[name] == 1,
+            }
+        )
+    return sorted(rows, key=lambda r: (r["current"], r["number"], r["date"]), reverse=True)
 
 
 def include(path):
@@ -183,7 +245,8 @@ def unpack(archive, staging):
                 or "\\" in f.filename
                 or ":" in f.filename
                 or any(
-                    s in ("", ".", "..") or s.endswith((" ", ".")) or os.path.isreserved(s) for s in parts
+                    s in ("", ".", "..") or s.endswith((" ", ".")) or os.path.isreserved(s)
+                    for s in parts
                 )
                 or f.is_dir()
                 or (f.external_attr >> 16) & 0o170000 == 0o120000

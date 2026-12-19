@@ -4,7 +4,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from cloud_sync import Session, run, unpack, write_json
+from cloud_sync import Session, run, unpack, version_rows, write_json
 
 
 class Storage:
@@ -59,6 +59,30 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(
             next((self.a.node / "history").glob("*/world/level.dat")).read_bytes(), b"test 728"
         )
+
+    def test_history_matches_publications_not_upload_time(self):
+        first = self.transfer()["snapshot"]
+        self.b.take("Alex")
+        second = self.b.publish()["snapshot"]
+        self.a.take("Vlad")
+        rev, state = self.b.git.read()
+        publications = self.b.git.publications(rev)
+        self.assertEqual(publications[first], {"number": 1, "host": "Vlad"})
+        self.assertEqual(publications[second], {"number": 2, "host": "Alex"})
+        extra = "world-" + "0" * 32 + ".zip"
+        items = [
+            {"Name": name, "Size": 10, "ModTime": f"2026-01-0{i + 1}"}
+            for i, name in enumerate((first, second, extra, "other.zip"))
+        ]
+        items.append({**items[1], "IsDir": True})
+        rows = version_rows(items, publications, state["snapshot"])
+        self.assertEqual([r["number"] for r in rows], [2, 1, 0])
+        self.assertEqual([r["current"] for r in rows], [True, False, False])
+        missing = version_rows(items[:1], publications, second)
+        self.assertFalse(missing[0]["current"])
+        duplicate = version_rows(items + [items[1]], publications, second)
+        self.assertFalse(any(r["current"] for r in duplicate))
+        self.assertEqual(sum(r["duplicate"] for r in duplicate), 2)
 
     def test_stale_commits(self):
         a, b = self.a.git, self.b.git
