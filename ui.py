@@ -184,7 +184,12 @@ class Interface:
         screen = self.screen().availableGeometry()
         self.resize(min(1190, screen.width() - 48), min(865 if self.demo else 790, screen.height() - 64))
         self.setStyleSheet(STYLE)
-        shell = box(self, horizontal=True, gap=0)
+        if self.use_desktop:
+            self.screens = QStackedWidget(self)
+            box(self, gap=0).addWidget(self.screens)
+            self.management = QWidget()
+            self.screens.addWidget(self.management)
+        shell = box(self.management if self.use_desktop else self, horizontal=True, gap=0)
         self.rail = QFrame()
         self.rail.setObjectName("rail")
         self.rail.setFixedWidth(204)
@@ -203,6 +208,8 @@ class Interface:
         base.addWidget(header)
         head = box(header, horizontal=True, gap=10)
         head.setContentsMargins(18, 9, 20, 9)
+        if self.use_desktop:
+            self.btn(head, "←  F.K.A.E", lambda: self.desktop.home(), "quiet")
         self.collapse = self.btn(head, "", self.toggle_side, "quiet")
         self.collapse.setIcon(icon("panel"))
         self.collapse.setToolTip("Свернуть или развернуть меню")
@@ -224,7 +231,10 @@ class Interface:
         if not self.demo:
             pages.append(("Облако", self.cloud_page))
             pages.append(("Справка", self.guide_page))
-        for i, (name, _) in enumerate(pages):
+            pages.append(("Сеть Tox", self.network_page))
+        self.page_names = [name for name, _ in pages]
+        for i in (range(5) if self.demo else (0, 1, 2, 3, 4, 5, 7, 6)):
+            name = self.page_names[i]
             if i in (0, 3):
                 tabs.addSpacing(10)
                 self.sections.append(
@@ -233,9 +243,8 @@ class Interface:
                 tabs.addSpacing(4)
             if i == 6:
                 tabs.addStretch()
-            key = ("home", "people", "cube", "archive", "term", "cloud", "book")[i]
+            key = ("home", "people", "cube", "archive", "term", "cloud", "book", "network")[i]
             b = QPushButton(icon(key), "  " + name)
-            self.page_names.append(name)
             b.setObjectName("tab")
             b.setCursor(Qt.PointingHandCursor)
             b.setCheckable(True)
@@ -314,6 +323,11 @@ class Interface:
         from guide import Guide
 
         self.guide = Guide(self, area)
+
+    def network_page(self, area):
+        from tox_tab import NetworkTab
+
+        self.network = NetworkTab(self, area)
 
     def cloud_page(self, area):
         from cloud_tab import CloudTab

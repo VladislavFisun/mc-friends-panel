@@ -1,0 +1,111 @@
+.blank,
+.option,
+.modfile {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 14px;
+}
+.blank {
+  background: var(--rail);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 22px;
+  margin-top: 8px;
+  color: var(--sub);
+}
+.blank > svg,
+.option > svg:first-child {
+  color: var(--forest);
+}
+.blank small,
+.bubble small {
+  display: block;
+  margin-top: 4px;
+}
+.blank b {
+  color: var(--ink);
+}
+.buddy {
+  text-align: center;
+  padding: 35px 10px 24px;
+  color: var(--sub);
+}
+.buddy .stack {
+  justify-content: center;
+  display: flex;
+  margin-bottom: 16px;
+}
+.buddy .face {
+  border: 2px solid var(--paper);
+}
+.buddy b {
+  color: var(--ink);
+  font-size: 15px;
+}
+.buddy p {
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 6px auto 16px;
+  max-width: 205px;
+}
+button.connection {
+  width: 100%;
+  border-radius: 0;
+}
+button.connection:hover,
+.option:hover {
+  background: var(--rail);
+}
+.live.muted-dot {
+  background: var(--muted);
+  box-shadow: none;
+}
+.option {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 15px 6px;
+  border-radius: 8px;
+  margin: 2px 0;
+}
+.option .twoline {
+  flex: 1;
+}
+.modfile {
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  padding: 12px 0;
+  color: var(--sub);
+  font-size: 13px;
+}
+#overlay .dialog .switcher {
+  margin: 8px 0;
+}
+#overlay .covers {
+  grid-template-columns: repeat(4, 1fr);
+}
+.sheet-body h2,
+.blank,
+.alertrow,
+.pair,
+.bubble,
+.invite {
+  overflow-wrap: anywhere;
+}
+.bubble small {
+  font-size: 10px;
+  color: inherit;
+  opacity: 0.72;
+}
+#page > .invite {
+  max-width: 380px;
+  margin-bottom: 14px;
+}
+@media (max-width: 980px) {
+  .blank {
+    padding: 16px;
+  }
+  .blank > svg {
+    display: none;
+  }
+}

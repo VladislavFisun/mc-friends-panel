@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import files
+import tl_profile
+import world_pack
 
 REPO = "https://github.com/VladislavFisun/mc-friends-panel.git"
 REF = "refs/heads/codex/world-poc"
@@ -50,6 +52,7 @@ def run(args, cwd=None, stdin=None, timeout=90, desc="GitHub"):
     }
     p = subprocess.run(
         args,
+        check=False,
         cwd=cwd,
         env=env,
         input=stdin,
@@ -95,7 +98,10 @@ class Register:
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         blob = self.git(
-            "hash-object", "-w", "--stdin", stdin=json.dumps(state, ensure_ascii=False).encode()
+            "hash-object",
+            "-w",
+            "--stdin",
+            stdin=json.dumps(state, ensure_ascii=False).encode(),
         )
         tree = self.git("mktree", stdin=f"100644 blob {blob}\tworld.json\n".encode())
         parents = ["-p", previous] if previous else []
@@ -285,6 +291,7 @@ class Session:
         self.git = Register(node, remote)
         self.drive = drive or Drive()
         self.ticket = node / "ticket.json"
+        self.installed = None
         self.saves = node / "snapshots"
         self.saves.mkdir(exist_ok=True)
 
@@ -296,12 +303,12 @@ class Session:
         )
 
     def status(self):
-        rev, state = self.git.read()
+        _, state = self.git.read()
         if self.ticket.exists() and not self.owned(state):
             self.ticket.rename(self.node / ("previous-" + uuid.uuid4().hex + ".json"))
         return state
 
-    def take(self, name, archive: ArchiveChoice | None = None):
+    def take(self, name, archive: ArchiveChoice | None = None, game_root=None):
         if not re.fullmatch("[A-Za-z0-9_-]{2,24}", name):
             raise ValueError("Укажите имя хоста из 2–24 латинских букв, цифр, _ или -.")
         rev, s = self.git.read()
@@ -324,7 +331,13 @@ class Session:
                 raise RuntimeError("У архива другой набор серверных модов. Выберите совместимую версию.")
         if not s["snapshot"]:
             self.drive.check()
-        if s.get("mods") is not None and s["mods"] != mods(self.server):
+        self.installed = None
+        if (
+            not s.get("pack")
+            and game_root is None
+            and s.get("mods") is not None
+            and s["mods"] != mods(self.server)
+        ):
             raise RuntimeError("Отличаются серверные моды. Сверьте версии .jar перед запуском.")
         owner = {"name": name, "id": uuid.uuid4().hex}
         if archive is not None:
@@ -334,7 +347,7 @@ class Session:
         s = self.git.commit(rev, {**s, "owner": owner, "address": None})
         try:
             if s["snapshot"]:
-                self.restore(source)
+                self.restore(source, s, game_root)
             elif (self.server / "world").exists():
                 raise RuntimeError("В папке PoC уже есть локальный мир. Сохраните его отдельно.")
             write_json(self.ticket, {**owner, "stage": "ready"})
@@ -343,27 +356,88 @@ class Session:
             raise
         return s
 
-    def restore(self, s):
+    def download_world(self, s, stage):
         file = s["snapshot"]
-        if not re.fullmatch(r"world-[0-9a-f]{32}\.zip", file):
+        if not file or not re.fullmatch(r"world-[0-9a-f]{32}\.zip", file):
             raise ValueError("Неизвестный формат имени архива.")
+        src = stage / "download.zip"
+        self.drive.download(file, src)
+        if digest(src) != s["sha256"]:
+            raise ValueError("Контрольная сумма не совпала. Локальный мир сохранён.")
+        unpack(src, stage / "staged")
+        return stage / "staged"
+
+    def copy_latest(self, game_root):
+        # A read-only import never takes a ticket or publishes the player's changes.
+        _, state = self.git.read()
+        if not state.get("snapshot"):
+            raise ValueError("В облаке пока нет сохранений.")
         with tempfile.TemporaryDirectory(dir=self.node) as tmp:
-            src = Path(tmp) / "download.zip"
-            self.drive.download(file, src)
-            if digest(src) != s["sha256"]:
-                raise ValueError("Контрольная сумма не совпала. Локальный мир сохранён.")
-            staged = Path(tmp) / "staged"
-            unpack(src, staged)
-            # Never replace the main server. Retain the previous PoC copy for recovery.
-            prev = self.node / "history" / uuid.uuid4().hex
-            for name in ["world", "whitelist.json", "config/forge-common.toml", "config/fml.toml"]:
-                new = staged / name
-                if new.exists():
-                    old = self.server / name
-                    if old.exists():
-                        (prev / name).parent.mkdir(parents=True, exist_ok=True)
-                        old.rename(prev / name)
-                    new.rename(old)
+            stage = Path(tmp)
+            saved = self.download_world(state, stage)
+            client = world_pack.prepare(self, state, game_root, stage)
+            self.installed = tl_profile.install(game_root, client, saved / "world", state["version"])
+        return state
+
+    def restore(self, source, state, game_root):
+        with tempfile.TemporaryDirectory(dir=self.node) as tmp:
+            stage = Path(tmp)
+            staged = self.download_world(source, stage)
+            names = [
+                "world",
+                "whitelist.json",
+                "config/forge-common.toml",
+                "config/fml.toml",
+            ]
+            if state.get("pack") or game_root is not None:
+                client = world_pack.prepare(self, state, game_root, stage)
+                release = stage / "server"
+                relay = self.server / "mods" / files.RELAY
+                if digest(relay) != world_pack.RELAY_HASH:
+                    raise ValueError("Проверьте установку e4mc.")
+                shutil.copyfile(relay, release / "mods" / files.RELAY)
+                (release / "mods").rename(staged / "mods")
+                names.append("mods")
+                if state.get("pack"):
+                    for folder in ("config", "defaultconfigs"):
+                        (staged / folder).mkdir(exist_ok=True)
+                        if (release / folder).exists():
+                            shutil.copytree(release / folder, staged / folder, dirs_exist_ok=True)
+                    shutil.copytree(self.server / "config/e4mc", staged / "config/e4mc")
+                    names = [
+                        "world",
+                        "whitelist.json",
+                        "mods",
+                        "config",
+                        "defaultconfigs",
+                    ]
+                if game_root is not None:
+                    self.installed = tl_profile.install(game_root, client)
+            self.replace_server(staged, names, state.get("mods"))
+
+    def replace_server(self, staged, names, expected):
+        prev = self.node / "history" / uuid.uuid4().hex
+        moved = []
+        try:
+            for name in names:
+                new, old, backup = staged / name, self.server / name, prev / name
+                if not new.exists():
+                    continue
+                if old.exists():
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    old.rename(backup)
+                moved.append((new, old, backup))
+                old.parent.mkdir(parents=True, exist_ok=True)
+                new.rename(old)
+            if expected is not None and mods(self.server) != expected:
+                raise ValueError("Не совпадают серверные моды. Запуск отменён.")
+        except Exception:
+            for new, old, backup in reversed(moved):
+                if old.exists() and not new.exists():
+                    old.rename(new)
+                if backup.exists():
+                    backup.rename(old)
+            raise
 
     def current(self):
         rev, s = self.git.read()
@@ -411,6 +485,7 @@ class Session:
                 "snapshot": name,
                 "sha256": sha,
                 "mods": mods(self.server),
+                **({"pack": s["pack"]} if s.get("pack") else {}),
                 "by": s["owner"]["name"],
             },
         )
@@ -421,7 +496,7 @@ class Session:
 PORT = 25566
 
 
-def prepare(node):
+def prepare(node, *, initial_nick="Vlad"):
     """Provision a separate Forge instance. No reads from the live world."""
     server = node / "server"
     if "eula=true" not in (files.SERVER / "eula.txt").read_text("utf8").splitlines():
@@ -438,10 +513,11 @@ def prepare(node):
     shutil.copyfile(files.ROOT / "e4mc-poc.toml", server / "config/e4mc/e4mc.toml")
     (server / "eula.txt").write_text("eula=true\n", "ascii")
     (server / "user_jvm_args.txt").write_text(
-        "-Xms1G\n-Xmx4G\n-Dfile.encoding=UTF-8\n-Djava.net.preferIPv4Stack=true\n", "ascii"
+        "-Xms1G\n-Xmx4G\n-Dfile.encoding=UTF-8\n-Djava.net.preferIPv4Stack=true\n",
+        "ascii",
     )
     if not (server / "whitelist.json").exists():
-        write_json(server / "whitelist.json", [files.offline_profile("Vlad")])
+        write_json(server / "whitelist.json", [files.offline_profile(initial_nick)] if initial_nick else [])
     (server / "server.properties").write_text(
         f"server-ip=127.0.0.1\nserver-port={PORT}\nlevel-name=world\nonline-mode=false\nenforce-secure-profile=false\n"
         "white-list=true\nenforce-whitelist=true\nenable-rcon=false\nenable-query=false\nmax-players=10\n"

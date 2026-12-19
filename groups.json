@@ -1,0 +1,12 @@
+{
+  "directory": {
+    "version": 1,
+    "expires": 1860781420,
+    "groups": [
+      "2eebd2c29909585938229e1e0b34d2867327ff63326e11e330b37f4cffdee67f",
+      "d8fcdfd077317d3c69d15542545dbf9f0ecd85b09ea2f76cc91fb1c5416073fc",
+      "c3c3a8d2280497145be1a05501f5df89b31a9eb596c4eed2feb7ea49f25045b4"
+    ]
+  },
+  "signature": "0a7926ed6c9522a9bf1a24b67b3447f50b794e9544e65384d49f8b476eeafdcfe56859c42cc6d01d99793189b35a6c9b64dd4be372c80148c4dba0e2ddbb0709"
+}

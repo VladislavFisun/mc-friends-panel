@@ -13,5 +13,7 @@
 .env.*
 *.pem
 *.key
+*.tox
+social.db*
 *credentials*.json
 *token*.json

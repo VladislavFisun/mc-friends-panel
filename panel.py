@@ -13,6 +13,7 @@ import files
 import mc_status
 
 sys.path.insert(0, str(files.ROOT / "tools/qt"))
+sys.path.insert(0, str(files.ROOT / "tools/qt-desktop"))
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QListWidgetItem, QMessageBox, QWidget
@@ -29,10 +30,14 @@ def worker(fn, *args):
 
 
 class Panel(QWidget, Interface, Training):
-    def __init__(self, demo=False):
+    def __init__(self, demo=False, *, shared=None, desktop=False):
         super().__init__()
+        self.desktop = None
+        self.use_desktop = desktop and not demo
         self.demo = demo
+        self.shared = shared
         self.cloud = None
+        self.network = None
         self.world_saved = False
         self.step = 0
         self.example_name = "Alex"
@@ -64,6 +69,9 @@ class Panel(QWidget, Interface, Training):
             self.poller.start()
             QShortcut(QKeySequence("F1"), self, activated=self.learn)
         self.controls()
+        if self.use_desktop:
+            from desktop import Desktop
+            self.desktop = Desktop(self)
 
     def learn(self):
         self.tour = Panel(True)
@@ -89,7 +97,7 @@ class Panel(QWidget, Interface, Training):
         if hasattr(self, "nav_names"):
             self.adjust_sidebar()
 
-    def navigate(self, i):
+    def navigate(self, i, *, refresh=True):
         self.tabs.button(i).setChecked(True)
         self.page_name.setText(self.page_names[i])
         self.stack.setCurrentIndex(i)
@@ -100,15 +108,19 @@ class Panel(QWidget, Interface, Training):
             self.reload_mods()
         elif i == 3:
             self.reload_archives()
-        elif i == 5 and not self.busy:
+        elif i == 5 and not self.busy and refresh:
             self.cloud.history.load()
         elif i == 6:
             self.guide.load()
+        if self.network:
+            self.network.navigation(i)
         self.reset_feedback()
         if self.demo:
             self.mark_goal()
 
     def feedback(self, text):
+        if self.desktop:
+            self.desktop.notice.emit(text)
         self.feedback_line.setText(text)
         self.feedback_line.setStyleSheet("color:#a1e6d3;font-size:14px")
         self.feedback_timer.start(5500)
@@ -340,6 +352,8 @@ class Panel(QWidget, Interface, Training):
         self.log_selection()
         if self.cloud:
             self.cloud.update()
+        if self.network:
+            self.network.controls()
 
     def copy(self, text, confirmation):
         if self.demo:
@@ -484,6 +498,8 @@ class Panel(QWidget, Interface, Training):
         if self.running or self.busy or self.demo:
             return
         try:
+            if self.network:
+                self.network.before_start()
             self.online = files.settings().get("online-mode") == "true"
             self.proc = files.launch(self.public, port=25566 if self.in_cloud else 25565)
             self.world_saved = False
@@ -505,6 +521,8 @@ class Panel(QWidget, Interface, Training):
 
     def process_line(self, data):
         self.note(data)
+        if self.network:
+            self.network.from_console(data)
         if "ThreadedAnvilChunkStorage: All dimensions are saved" in data:
             self.world_saved = True
         found = re.search(r"\[e4mc/[^\]]*\]: Domain assigned: ([a-z0-9.-]+\.e4mc\.link)\s*$", data)
@@ -540,6 +558,8 @@ class Panel(QWidget, Interface, Training):
                 self.cloud.message.setText(data)
                 self.note(data)
             elif event == "exit":
+                if self.network:
+                    self.network.ended()
                 self.proc = None
                 self.failed = bool(data) or not (self.ready or self.stopping)
                 self.running = self.stopping = self.ready = False
@@ -547,10 +567,13 @@ class Panel(QWidget, Interface, Training):
                 self.results = ["", ""]
                 self.pending.clear()
                 self.note(f"Сервер завершил работу. Код {data}. Подробности в server/logs/latest.log.")
+                if self.desktop:
+                    self.desktop.stopped()
                 if self.in_cloud:
                     self.cloud.switch(False)
                     if self.stack.currentIndex() != 4:
-                        self.navigate(5)
+                        # The exit event must schedule publication before any status worker.
+                        self.navigate(5, refresh=False)
                     if not self.failed and self.world_saved:
                         self.cloud.submit("publish")
                     else:
@@ -639,6 +662,8 @@ class Panel(QWidget, Interface, Training):
     def stop(self):
         if not self.running or self.stopping or self.demo:
             return
+        if self.network:
+            self.network.hide_server()
         self.stopping = True
         self.ready = False
         self.pending.clear()
@@ -647,6 +672,8 @@ class Panel(QWidget, Interface, Training):
 
     def closeEvent(self, event):
         if self.demo or (not self.busy and not self.running):
+            if self.network:
+                self.network.shutdown()
             event.accept()
             return
         event.ignore()
@@ -713,8 +740,28 @@ if __name__ == "__main__":
     except OSError:
         QMessageBox.information(None, APP_NAME, "Панель уже открыта. Найдите её на панели задач.")
     else:
-        panel = Panel()
-        if "--cloud" in sys.argv:
+        shared = None
+        if "--shared" in sys.argv:
+            import shared_world
+
+            try:
+                shared = shared_world.session(sys.argv[sys.argv.index("--shared")+1])
+            except Exception as exc:
+                QMessageBox.warning(None, APP_NAME, f"Не удалось открыть профиль общего мира. {exc}")
+                sys.exit(1)
+        modern = "--classic" not in sys.argv
+        if modern:
+            try:
+                import desktop  # noqa: F401 - load the optional WebEngine bindings before constructing the UI
+            except ImportError:
+                modern = False
+                QMessageBox.information(None, APP_NAME, "Для нового интерфейса выполните python setup_poc.py --ui. Сейчас откроется управление сервером.")
+        panel = Panel(shared=shared, desktop=modern)
+        if "--tox" in sys.argv:
+            panel.navigate(7)
+        elif shared:
+            panel.navigate(5)
+        elif "--cloud" in sys.argv:
             panel.navigate(4)
         elif "--versions" in sys.argv:
             panel.navigate(5)
@@ -722,6 +769,8 @@ if __name__ == "__main__":
             panel.navigate(6)
         elif "--mods" in sys.argv:
             panel.navigate(2)
+        if panel.desktop and panel.stack.currentIndex() not in (0, 7):
+            panel.desktop.manage(panel.stack.currentIndex(), refresh=False)
         panel.show()
         if "--start" in sys.argv:
             QTimer.singleShot(300, panel.start)

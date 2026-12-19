@@ -1,11 +1,15 @@
 import json
+import os
 import threading
 import webbrowser
+from pathlib import Path
 
-from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox, QWidget
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QLineEdit, QMessageBox, QWidget
 
 import cloud_sync as sync
 import files
+import tl_profile
+import world_pack
 from scenery import Banner
 from symbols_ui import icon
 from ui import box, card, label, row
@@ -45,7 +49,10 @@ class ConsoleCloudSteps:
             step("2   Проверка", 20), "Обновить статус", lambda: p.cloud.refresh.click()
         )
         self.start = p.btn(
-            step("3   Запуск", 30), "Получить мир и запустить", lambda: p.cloud.take.click(), "primary"
+            step("3   Запуск", 30),
+            "Получить мир и запустить",
+            lambda: p.cloud.take.click(),
+            "primary",
         )
         self.address = f"127.0.0.1:{sync.PORT}"
         self.copy = p.btn(
@@ -57,7 +64,10 @@ class ConsoleCloudSteps:
             ),
         )
         self.stop = p.btn(
-            step("5   После игры", 28), "Остановить и передать", lambda: p.cloud.finish.click(), "danger"
+            step("5   После игры", 28),
+            "Остановить и передать",
+            lambda: p.cloud.finish.click(),
+            "danger",
         )
         self.hint = label(body, "", "muted", wrap=True)
 
@@ -82,17 +92,25 @@ class ConsoleCloudSteps:
             status, hint = "Подождите", p.busy
         elif cloud.live:
             if p.stopping:
-                status, hint = "Сохранение", "Не закрывайте панель до подтверждения передачи."
+                status, hint = (
+                    "Сохранение",
+                    "Не закрывайте панель до подтверждения передачи.",
+                )
             elif p.ready:
                 status = "Игра идёт"
                 hint = "В Minecraft выберите «Сетевая игра» → «Прямое подключение» и вставьте адрес из шага 4."
+                if cloud.session and cloud.session.installed:
+                    hint = f"Версия TLauncher — {cloud.session.installed.name}. " + hint
             else:
                 status, hint = (
                     "Запуск Forge",
                     "Дождитесь загрузки мира, затем подключитесь по адресу из шага 4.",
                 )
         elif p.running:
-            status, hint = "Обычный сервер", "Сначала остановите обычный сервер на вкладке «Главная»."
+            status, hint = (
+                "Обычный сервер",
+                "Сначала остановите обычный сервер на вкладке «Главная».",
+            )
         elif cloud.error:
             status, hint = "Проверьте статус", cloud.error
         elif cloud.mine:
@@ -101,7 +119,10 @@ class ConsoleCloudSteps:
                 "Откройте «Настройки облака», чтобы проверить сохранение и повторить передачу.",
             )
         elif cloud.state.get("owner"):
-            status, hint = "Мир занят", cloud.info.text() + ". После передачи обновите статус."
+            status, hint = (
+                "Мир занят",
+                cloud.info.text() + ". После передачи обновите статус.",
+            )
         elif cloud.state:
             status = cloud.info.text()
             hint = (
@@ -122,7 +143,8 @@ class CloudTab:
     def __init__(self, p, area):
         self.p = p
         self.live = False
-        self.session = None
+        self.shared = p.shared is not None
+        self.session = p.shared
         self.state = {}
         self.mine = False
         self.saved = False
@@ -134,7 +156,7 @@ class CloudTab:
         banner = Banner(cloud=True)
         area.addWidget(banner)
         cover = box(banner, pad=20, gap=5)
-        label(cover, "Облачный мир", "hero")
+        label(cover, "Общий мир · " + self.session.world[:8] if self.shared else "Облачный мир", "hero")
         self.info = label(cover, "Общий мир для игры по очереди", "sub", wrap=True)
         cover.addStretch()
         buttons = row(cover, 8)
@@ -152,7 +174,8 @@ class CloudTab:
         self.name = QLineEdit(placeholderText="Например Vlad")
         self.name.setMaxLength(24)
         self.name.setMaximumWidth(185)
-        self.name.setText("Vlad")
+        self.name.setText(self.session.node.name if self.shared else "Vlad")
+        self.name.setReadOnly(self.shared)
         name.addWidget(self.name, 1)
         self.public = QCheckBox("Открыть для друзей через e4mc")
         self.public.setStyleSheet(
@@ -170,17 +193,117 @@ class CloudTab:
         self.detail = label(options, "", "meta", wrap=True)
         self.message = label(options, "", "ok", wrap=True)
         self.message.hide()
+        launcher = card(area, pad=14)
+        launcher.setSpacing(7)
+        line = row(launcher, 8)
+        label(line, "TLauncher", "sub")
+        self.root = QLineEdit(placeholderText="Папка игры с каталогом versions")
+        root, self.exe = tl_profile.settings()
+        self.root.setText(root)
+        self.root.setToolTip("Папка игры из настроек TLauncher")
+        line.addWidget(self.root, 1)
+        self.browse = p.btn(line, "Папка игры", self.browse_game, "copy")
+        self.pick = p.btn(line, "Путь к .exe", self.pick_launcher, "copy")
+        self.open = p.btn(line, "Открыть", self.open_launcher, "quiet")
+        self.install_client = QCheckBox("При запуске сервера установить сборку и в TLauncher")
+        self.install_client.setChecked(not self.shared)
+        self.install_client.setStyleSheet(self.public.styleSheet())
+        launcher.addWidget(self.install_client)
+        actions = row(launcher, 8)
+        self.single = p.btn(
+            actions,
+            "Скачать для одиночной игры",
+            lambda: self.submit("copy"),
+            "primary",
+        )
+        self.share_pack = p.btn(actions, "Опубликовать для хостов", self.confirm_pack)
+        self.export_world = p.btn(actions, "Собрать .exe другу", self.build_installer, "copy")
+        actions.addStretch()
+        self.profile_hint = label(
+            launcher,
+            "Одиночная копия последнего сохранения не меняет общий мир.",
+            "meta",
+            wrap=True,
+        )
         self.history = History(self, area)
         bottom = row(area)
         self.selection_hint = label(bottom, "", "meta", 1, wrap=True)
         self.reset = p.btn(bottom, "Сбросить выбор", self.history.reset_selection, "copy")
-        p.btn(bottom, "Google Drive", self.open_drive, "quiet").setIcon(icon("external"))
-        p.btn(bottom, "GitHub", lambda: webbrowser.open(sync.REPO[:-4]), "quiet").setIcon(
-            icon("external")
-        )
+        if self.shared:
+            self.share_pack.hide()
+            self.export_world.hide()
+            self.single.setText("Установить отдельную копию")
+            self.profile_hint.setText("Общий запуск подтягивает все патчи. Отдельная игра не отправляет изменения.")
+            if self.session.profile["main"].startswith("drive:"):
+                p.btn(bottom, "Папка мира", self.open_drive, "quiet").setIcon(icon("external"))
+        else:
+            p.btn(bottom, "Google Drive", self.open_drive, "quiet").setIcon(icon("external"))
+            p.btn(bottom, "GitHub", lambda: webbrowser.open(sync.REPO[:-4]), "quiet").setIcon(
+                icon("external")
+            )
         self.public.toggled.connect(self.update)
         self.name.textChanged.connect(self.update)
         self.update()
+
+    def browse_game(self):
+        path = QFileDialog.getExistingDirectory(self.p, "Папка игры TLauncher", self.root.text())
+        if path:
+            self.root.setText(path)
+            self.save_paths()
+
+    def save_paths(self):
+        try:
+            tl_profile.save(self.root.text(), self.exe)
+        except (OSError, ValueError) as exc:
+            self.p.feedback(str(exc))
+            return False
+        self.update()
+        return True
+
+    def pick_launcher(self):
+        path, _ = QFileDialog.getOpenFileName(self.p, "TLauncher.exe", "", "TLauncher (*.exe)")
+        if path:
+            self.exe = path
+            self.save_paths()
+
+    def open_launcher(self):
+        if not self.exe or not Path(self.exe).is_file():
+            self.pick_launcher()
+        if self.exe and self.save_paths():
+            try:
+                os.startfile(self.exe)
+            except OSError as exc:
+                self.p.feedback(str(exc))
+
+    def build_installer(self):
+        import build_world
+
+        self.p.job(
+            build_world.main,
+            "Собираем установщик последнего опубликованного мира и сборки…",
+        )
+
+    def confirm_pack(self):
+        try:
+            root = tl_profile.save(self.root.text(), self.exe)
+            paths = world_pack.collect(
+                root / "versions/F.K.A.E", self.original[0], self.p.manager.private
+            )
+        except (OSError, ValueError) as exc:
+            self.p.feedback(str(exc))
+            return
+        dialog = QMessageBox(self.p)
+        dialog.setWindowTitle("Опубликовать сборку для хостов?")
+        dialog.setText(
+            f"В Google Drive будут загружены файлы из versions/F.K.A.E и server ({len(paths)} шт.). "
+            "Хосты установят эту сборку при следующем запуске. Моды выполняют код. "
+            "Проверьте список и убедитесь, что в настройках нет личных данных."
+        )
+        dialog.setDetailedText("\n".join(sorted(paths)))
+        dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        dialog.setDefaultButton(QMessageBox.Cancel)
+        if dialog.exec() == QMessageBox.Yes:
+            self.submit("pack", paths)
 
     def accept_catalog(self, state):
         if self.p.running or self.p.busy or self.mine:
@@ -199,7 +322,8 @@ class CloudTab:
         self.update()
 
     def open_drive(self):
-        folder = json.loads((files.ROOT / "poc.json").read_text("utf8"))["folder"]
+        folder = (self.session.profile["main"][6:] if self.shared else
+                  json.loads((files.ROOT / "poc.json").read_text("utf8"))["folder"])
         webbrowser.open("https://drive.google.com/drive/folders/" + folder)
 
     def update(self):
@@ -209,6 +333,7 @@ class CloudTab:
         blocked = self.history.blocked()
         self.reset.setVisible(bool(selected))
         self.take.setText(
+            "Продолжить общий мир" if self.shared else
             f"Запустить мир №{selected['number']}"
             if selected and selected["number"]
             else "Получить мир и запустить"
@@ -218,12 +343,23 @@ class CloudTab:
             or (
                 f"Выбрана №{selected['number']}. После игры появится новая версия."
                 if selected
+                else "Снимок — весь мир. Патч — изменения одной игры." if self.shared
                 else "Чтобы запустить старую версию, выберите её строку."
             )
         )
         waiting = p.busy or (
             "Остановите обычный сервер на вкладке «Главная»." if p.running and not self.live else ""
         )
+        for button in (self.browse, self.pick, self.open, self.single, self.share_pack):
+            button.limit(p.busy)
+        self.open.setToolTip(p.busy or self.exe or "Укажите путь к TLauncher.exe")
+        self.single.limit(waiting or ("Остановите сервер перед установкой." if p.running else ""))
+        self.export_world.limit(waiting or ("Сначала передайте мир." if self.live else ""))
+        self.share_pack.limit(
+            waiting or ("Дождитесь передачи мира." if self.live or self.mine or owner else "")
+        )
+        self.root.setEnabled(not p.busy)
+        self.install_client.setEnabled(not p.busy and not p.running)
         self.take.setVisible(not self.live and not self.mine)
         self.finish.setVisible(self.live)
         self.finish.limit("Мир сохраняется." if p.stopping else "")
@@ -256,6 +392,8 @@ class CloudTab:
         self.public.setEnabled(not self.live and not waiting)
         if self.state:
             text = f"Сохранение №{self.state['version']}    ·    "
+            if self.shared:
+                text = f"Снимок №{self.state['full_version']}  ·  С патчами №{self.state['version']}  ·  "
             if owner and owner.get("from_version"):
                 text = f"Сеанс из №{owner['from_version']}    ·    "
             elif selected and not owner and selected["number"]:
@@ -282,6 +420,8 @@ class CloudTab:
             if p.running
             else "Проверка Microsoft выключена. Передавайте адрес только друзьям."
             if self.public.isChecked()
+            else "При остановке обновим мир автора. Если запись запрещена, сохраним патч на вашем Диске."
+            if self.shared
             else "Отдельный мир на 127.0.0.1:25566. При остановке сохранение автоматически передаётся в Google Drive."
         )
         p.cloud_steps.update(self)
@@ -354,8 +494,10 @@ class CloudTab:
         if p.demo or p.busy or p.running:
             return
         msg = {
-            "status": "Проверяем GitHub и Google Drive…",
-            "take": "Получаем мир и проверяем архив…",
+            "status": "Сверяем снимок и журналы сохостов…" if self.shared else "Проверяем GitHub и Google Drive…",
+            "take": "Получаем мир, моды и настройки. Проверяем Forge…",
+            "copy": "Устанавливаем копию мира и сборку в TLauncher…",
+            "pack": "Загружаем сборку на Google Drive и проверяем файлы…",
             "publish": "Загружаем мир и проверяем копию. Дождитесь завершения…",
             "release": "Освобождаем сеанс…",
         }[op]
@@ -369,6 +511,8 @@ class CloudTab:
         self.message.setText(msg)
         self.message.setStyleSheet("color:#a1e6d3")
         name = self.name.text().strip()
+        root, exe = self.root.text(), self.exe
+        install = self.install_client.isChecked()
         p.controls()
         p.reset_feedback()
 
@@ -379,12 +523,23 @@ class CloudTab:
                         self.session = sync.Session()
                     s = self.session
                     if op == "take":
-                        sync.prepare(s.node)
-                        state = s.take(name, archive)
+                        game = tl_profile.save(root, exe) if install else None
+                        if self.shared:
+                            sync.prepare(s.node, initial_nick=None)
+                        else:
+                            sync.prepare(s.node)
+                        state = s.take(name, archive, game)
+                    elif op == "copy":
+                        state = s.copy_latest(tl_profile.save(root, exe))
+                    elif op == "pack":
+                        state = world_pack.publish(s, archive)
                     elif op == "status":
                         state = s.status()
-                        publications = s.git.publications("FETCH_HEAD") if state.get("snapshot") else {}
-                        rows = sync.version_rows(s.drive.versions(), publications, state.get("snapshot"))
+                        if self.shared:
+                            rows = s.rows()
+                        else:
+                            publications = s.git.publications("FETCH_HEAD") if state.get("snapshot") else {}
+                            rows = sync.version_rows(s.drive.versions(), publications, state.get("snapshot"))
                     elif op == "publish":
                         state = s.publish()
                     else:
@@ -431,11 +586,23 @@ class CloudTab:
             and (self.session.server / "world/level.dat").exists()
         )
         text = {
-            "status": "Подключены GitHub и Google Drive.",
+            "status": "Снимок и журналы проверены." if self.shared else "Подключены GitHub и Google Drive.",
             "take": "Мир получен. Запуск Forge…",
+            "copy": "Копия установлена. Выберите новую версию в TLauncher и откройте «Одиночная игра».",
+            "pack": "Сборка проверена и опубликована. Она доступна при следующем получении мира.",
             "publish": "Копия проверена. Теперь мир может получить другой хост.",
             "release": "Мир освобождён без изменения облачной версии.",
         }[op]
+        if self.shared and op == "publish":
+            text = {
+                "world": "Обновлён полный мир автора.",
+                "patch": "Патч сохранён в вашем журнале. Следующий хост получит изменения.",
+                "unchanged": "Сеанс закрыт без изменений.",
+            }[result["mode"]]
+        if op in ("take", "copy") and self.session.installed:
+            hint = f"Выберите в TLauncher версию {self.session.installed.name}. Если лаунчер открыт, перезапустите его."
+            self.profile_hint.setText(hint)
+            text += " " + hint
         self.message.setText(text)
         p.note(text)
         if op == "take":
@@ -450,7 +617,9 @@ class CloudTab:
             elif p.stack.currentIndex() == 5:
                 p.navigate(0)
         p.controls()
-        if not p.closing and op in ("publish", "release") and p.stack.currentIndex() == 5:
+        if self.shared and op in ("publish", "release"):
+            self.history.done(self.history.sequence, (result, self.session.rows()))
+        elif not p.closing and op in ("publish", "release") and p.stack.currentIndex() == 5:
             self.history.load(force=True)
         if p.closing and op == "publish":
             p.close()

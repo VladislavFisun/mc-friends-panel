@@ -54,6 +54,9 @@ class History:
         self.table.verticalHeader().setDefaultSectionSize(46)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        if cloud.shared:
+            self.table.setSelectionMode(QTableWidget.NoSelection)
+            self.table.setAccessibleName("История снимков и патчей")
         self.table.setAccessibleName("Выберите версию мира для запуска")
         self.table.setStyleSheet("""
             QTableWidget::item:selected {background:#353052; color:#f5f2ff;}
@@ -77,7 +80,8 @@ class History:
         self.info = label(area, "", "meta", wrap=True)
         self.info.hide()
         try:
-            saved = json.loads(CACHE.read_text("utf8"))
+            self.cache = cloud.session.node / "versions.json" if cloud.shared else CACHE
+            saved = json.loads(self.cache.read_text("utf8"))
             self.rows = saved["rows"]
             self.at = saved["at"]
             self.paint(cached=True)
@@ -149,6 +153,9 @@ class History:
                 if item["number"]
                 else "Вне истории"
             )
+            if self.cloud.shared:
+                kind = "Патч" if item["storage"] == "patch" else "Снимок"
+                status = ("✓ " if current and not cached else "") + kind
             badge = label(line, status, "current" if current and not cached else "past")
             badge.setFixedHeight(23)
             line.addStretch()
@@ -197,6 +204,10 @@ class History:
 
     def load(self, force=False):
         if self.loading or (not force and self.loaded_at and time.monotonic() - self.loaded_at < 30):
+            return
+        if self.cloud.shared:
+            if not self.p.running and not self.cloud.live:
+                self.cloud.submit("status")
             return
         seq = self.begin()
         known = {r["name"]: {"number": r["number"], "host": r["host"]} for r in self.rows if r["number"]}
@@ -262,7 +273,7 @@ class History:
             )
             return
         try:
-            sync.write_json(CACHE, {"rows": self.rows, "at": self.at})
+            sync.write_json(self.cache, {"rows": self.rows, "at": self.at})
         except OSError:
             self.p.note("Не удалось сохранить локальный список версий.")
         if state.get("snapshot") and not any(item["current"] for item in self.rows):

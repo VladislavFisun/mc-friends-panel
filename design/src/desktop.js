@@ -1,0 +1,856 @@
+// The desktop receives real data only. The standalone design demo has its own entry point.
+let bridge,
+  state,
+  page,
+  modal = "",
+  lastFocus,
+  noticeTimer,
+  tab = 0,
+  filter = "",
+  chat = "",
+  sheet = "",
+  slot = 0,
+  avatar = 0,
+  cover = 0,
+  source = "",
+  grid = true;
+const send = (op, data = {}) => bridge.command(JSON.stringify({ op, ...data }));
+const vis = { hidden: "Скрыт", invite: "По приглашению", friends: "Только друзья", public: "Открытый" };
+const statuses = {
+  pending: "Ожидает ответа",
+  queue: "В очереди",
+  delivered: "Доставлено",
+  accepted: "Принято",
+  denied: "Отклонено",
+  expired: "Срок истёк",
+  closed: "Игра закрыта",
+  received: "Получено",
+};
+const when = (t) =>
+  new Date(t * 1000).toLocaleString("ru-RU", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+const matches = (s, q = filter) =>
+  s.normalize("NFKC").toLowerCase().includes(q.trim().normalize("NFKC").toLowerCase());
+const user = (k) => state.people[k],
+  person = (k) => esc(user(k)?.name || "Игрок"),
+  ava = (k, n = 34, status = false) =>
+    face(parseInt(k.slice(0, 4), 16) % 8, n, status ? (user(k)?.online ? "online" : "offline") : "");
+const people = () =>
+  Object.keys(state.people).sort(
+    (a, b) =>
+      Number(user(b).online) - Number(user(a).online) || user(a).name.localeCompare(user(b).name, "ru"),
+  );
+const friends = () => people().filter((k) => user(k).friend);
+const net = () =>
+  state.network || state.coverage.length ? "В сети" : state.service ? "Подключение…" : "Не в сети";
+const live = () =>
+  state.stopping
+    ? "Сохранение…"
+    : state.ready
+      ? "Сервер работает"
+      : state.running
+        ? "Запуск Forge…"
+        : state.failed
+          ? "Ошибка запуска"
+          : "На этом ПК";
+const local = () => state.worlds.find((w) => w.id === state.active);
+const remote = () =>
+  Object.entries(state.servers).map(([id, c]) => ({
+    id,
+    remote: true,
+    game: c.id,
+    title: c.title,
+    pack: c.pack,
+    online: c.online,
+    max: c.limit,
+    art: 1 + (parseInt(id.slice(0, 4), 16) % 6),
+  }));
+const all = () => [...state.worlds, ...remote()];
+const world = (id) => all().find((w) => w.id === id);
+const active = (w) => w.remote || (w.id === state.active && state.running);
+const sessions = () => all().filter((w) => active(w));
+const summary = (w) =>
+  w.remote
+    ? "1.20.1 " + dot + " " + esc(w.pack)
+    : "Forge 1.20.1 " + dot + " " + plural(w.mods.length, "мод", "мода", "модов");
+const fav = (w) => state.prefs.favorites.includes(w.id);
+const star = (w, cls = "ghost") =>
+  w.id === "cloud"
+    ? ""
+    : ib(
+        "fav:" + w.id,
+        "star",
+        fav(w) ? "Убрать из избранного" : "В избранное",
+        cls + (fav(w) ? " marked" : ""),
+      );
+const unread = (k) => {
+  const e = state.events.find((e) => e.peer === k && e.kind === "chat" && !e.sent);
+  return e && state.prefs.read[k] !== e.id ? e : null;
+};
+const invites = () =>
+  state.events.filter(
+    (e) =>
+      e.kind === "invite" &&
+      !e.sent &&
+      e.state === "received" &&
+      state.prefs.read["invite" + e.id] !== e.id &&
+      state.servers[e.peer]?.id === e.game,
+  );
+const requests = () => state.events.filter((e) => e.kind !== "chat" && e.kind !== "invite");
+const pending = () => requests().filter((e) => e.state === "pending" && !e.sent);
+const emptyBlock = (icon, title, sub, action = "") =>
+  `<div class="blank entry">${ic(icon, 22)}<div class="grow"><b>${title}</b><small>${sub}</small></div>${action}</div>`;
+const toxButton = () =>
+  btn("network", ic("signal", 16) + (state.service ? "Сеть Tox" : "Подключить Tox"), "soft small");
+const connectBlock = () =>
+  emptyBlock(
+    "globe",
+    state.service
+      ? state.coverage.length
+        ? "Пока нет открытых игр"
+        : "Ищем участников Tox"
+      : "Откройте каталог серверов",
+    state.service
+      ? esc(state.error) || "Здесь появятся игры доступных участников сети."
+      : "Находите новые миры и знакомьтесь с игроками по нику.",
+    toxButton(),
+  );
+
+function rail() {
+  const counters = {
+    sessions: sessions().length,
+    messages: friends().filter(unread).length,
+    alerts: pending().length + invites().length,
+  };
+  const nav = ([p, k, t]) =>
+    btn(
+      "page:" + p,
+      ic(k) + `<span>${t}</span>` + count(counters[p]),
+      "nav " + (p === page ? "active" : ""),
+      t,
+    );
+  const f = all().filter(fav);
+  $("#rail").innerHTML =
+    `<div class="brand">${btn("page:home", logo + "<b>F.K.A.E</b>", "wordmark", "На главную")}${ib("nav", "panel-left", "Свернуть меню")}</div>
+${btn("find", ic("search", 17) + "<span>Поиск</span><kbd>Ctrl K</kbd>", "nav find", "Быстрый поиск")}
+<nav><div class="nav-group">${groups.slice(0, 5).map(nav).join("")}</div><div class="rail-title">Общение</div>${groups.slice(5).map(nav).join("")}
+${f.length ? '<div class="rail-title">Избранное</div>' + f.map((w) => btn("world:" + w.id, art(w, "mini") + `<span>${esc(w.title)}</span>`, "nav fav", w.title)).join("") : ""}</nav>
+<div class="foot">${btn("manage:0", ic("sliders-horizontal") + "<span>Управление</span>", "nav", "Управление сервером")}${btn("settings", ic("settings") + "<span>Настройки</span>", "nav", "Настройки")}${btn("profile", face(state.prefs.avatar, 33, state.network ? "online" : "offline") + `<span class="twoline"><b>${esc(state.prefs.nick || "Мой профиль")}</b><small>${net()}</small></span>` + ic("chevrons-up-down", 16), "me", "Мой профиль")}</div>`;
+}
+function personRow(k, big = false) {
+  const u = user(k),
+    sent = requests().some(
+      (e) => e.kind === "friend" && e.peer === k && e.sent && ["queue", "delivered"].includes(e.state),
+    ),
+    incoming = pending().some((e) => e.kind === "friend" && e.peer === k);
+  let action = u.friend
+    ? big
+      ? btn("chat:" + k, "Написать", "soft small")
+      : ib("chat:" + k, "message-circle", "Написать", "ghost dm", 16)
+    : btn(
+        sent || incoming ? "page:alerts" : "friend:" + k,
+        incoming ? "Ответить" : sent ? "Отправлено" : "Добавить",
+        "soft small",
+      );
+  return `<div class="userline ${big ? "big" : ""}">${btn("user:" + k, ava(k, big ? 40 : 34, true) + `<span class="twoline"><b>${person(k)} ${big ? "<small>#" + esc(u.tag) + "</small>" : ""}</b><small>${esc(state.servers[k]?.title) || (u.online ? "В сети" : "Не в сети")}</small></span>`, "who")}${unread(k) ? count(1) : ""}${action}</div>`;
+}
+function invitation(e) {
+  return `<section class="invite"><div class="inhead">${ic("mail", 15)}Приглашение<span class="grow"></span>${ib("dismiss:" + e.peer + ":" + e.id, "x", "Скрыть приглашение", "ghost", 15)}</div><p><strong>${person(e.peer)}</strong> зовёт в игру</p><b>${esc(e.title)}</b>${btn("world:" + e.peer, play + "Открыть", "small green")}<div class="isle"></div></section>`;
+}
+function sidebar() {
+  const f = friends(),
+    on = f.filter((k) => user(k).online),
+    off = f.filter((k) => !user(k).online);
+  const list = (title, keys) =>
+    `<div class="rail-title">${title} · ${keys.length}</div>${keys.map((k) => personRow(k)).join("")}`;
+  $("#friends").innerHTML =
+    `<div class="friendTop"><h2>Друзья</h2>${count(f.length)}<span class="grow"></span>${ib("addfriends", "user-round-plus", "Поиск друзей")}${ib("pals", "panel-right-close", "Свернуть друзей")}</div><div class="f-scroll">${invites().slice(0, 2).map(invitation).join("")}
+${f.length ? list("В сети", on) + list("Не в сети", off) : `<div class="buddy"><span class="stack">${face(1, 38)}${face(4, 38)}${face(2, 38)}</span><b>Играйте вместе</b><p>${state.service ? "Найдите друзей по нику и пригласите их в свой мир." : "Подключите Tox, чтобы увидеть друзей и приглашения."}</p>${btn(state.service ? "addfriends" : "network", ic("user-round-plus", 15) + (state.service ? "Найти друзей" : "Подключиться"), "soft small")}</div>`}</div>
+${btn("network", `<i class="live ${state.network ? "" : "muted-dot"}"></i>Tox · ${net()}<span class="grow"></span>${ic("signal", 16)}`, "connection")}`;
+}
+const row = (w) =>
+  `<div class="session entry">${btn("world:" + w.id, art(w, "thumb") + `<span class="twoline"><b>${esc(w.title)}</b><small>${summary(w)}${w.remote ? " · " + person(w.id) : ""}</small></span>`, "session-main")}<span class="ping">${active(w) ? '<i class="live"></i>' : ic("hard-drive", 16)}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span>${btn("world:" + w.id, "Открыть", "soft small")}</div>`;
+const card = (w) =>
+  `<article class="card entry">${btn("world:" + w.id, art(w, "cover") + `<span class="people-count">${active(w) ? '<i class="live"></i>' : ""}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span><span class="card-title">${esc(w.title)}</span><small>${summary(w)}</small>`, "cardbody")}${star(w, "star")}</article>`;
+const listing = (list, cards = false) =>
+  `<div class="${cards ? "cards" : "entries"}">${list.map(cards ? card : row).join("")}</div>`;
+function dashboard() {
+  const w = local(),
+    running = state.running;
+  return (
+    head(
+      `Привет${state.prefs.display || state.prefs.nick ? ", " + esc(state.prefs.display || state.prefs.nick) : ""}! ${sun}`,
+      createBtn(),
+    ) +
+    `<section class="hero entry">${art(w, "backdrop")}<div class="haze"></div>
+<div class="motes" aria-hidden="true">${Array.from({ length: 13 }, (_, i) => `<i style="--i:${i};left:${38 + ((i * 19) % 61)}%;top:${96 - ((i * 11) % 38)}%"></i>`).join("")}</div>
+<div class="hero-content"><span class="game-tip">${running ? '<i class="live"></i>' : ic("history", 16)}${live()}${state.ready ? " · " + vis[state.audience || "hidden"] : ""}</span>
+<h2>${esc(w.title)}</h2><p>${summary(w)}</p><div class="act">${btn((running ? "world:" : "launch:") + w.id, (running ? ic("sliders-horizontal", 16) : play) + (running ? "Управлять" : w.saved ? "Продолжить" : "Запустить"), "white")}${ib("invite", "user-round-plus", "Пригласить друга", "glass", 18)}${ib("world:" + w.id, "ellipsis", "О мире", "glass", 18)}</div></div>${star(w, "glass hero-star")}</section>
+<div class="home-library">${state.busy ? emptyBlock("loader-circle", esc(state.busy), "Дождитесь завершения операции.") : ""}
+${sessions().length ? subtitle("Активные сессии", count(sessions().length), "page:sessions", "Все сессии") + listing(sessions().slice(0, 3)) : subtitle("Мои миры", count(state.worlds.length), "page:worlds", "Все миры") + listing(state.worlds.slice(0, 3))}
+${subtitle("Открытые серверы", "", "page:servers", "Все серверы")}${remote().length ? listing(remote().slice(0, 3), true) : connectBlock()}</div>`
+  );
+}
+
+function alerts() {
+  const events = [...requests(), ...state.events.filter((e) => e.kind === "invite" && e.sent)];
+  const html = events
+    .sort((a, b) => Number(b.state === "pending") - Number(a.state === "pending"))
+    .map((e) => {
+      const suffix = ":" + e.peer + ":" + e.id;
+      const action =
+        e.state === "pending" && !e.sent
+          ? btn("deny" + suffix, "Отклонить", "quiet") + btn("yes" + suffix, "Принять", "primary small")
+          : e.approved
+            ? btn("copy" + suffix, ic("copy", 15) + "Адрес", "soft small")
+            : "";
+      const what =
+        e.kind === "friend"
+          ? "Заявка в друзья"
+          : e.kind === "join"
+            ? "Вход · " + esc(e.nick)
+            : "Приглашение · " + esc(e.title);
+      return `<div class="entry alertrow">${ava(e.peer, 38)}<div class="grow"><b>${person(e.peer)}</b> · ${what}<small>${e.sent ? "Исходящее" : "Входящее"} · ${statuses[e.state] || ""} · ${when(e.created)}</small></div>${action}</div>`;
+    })
+    .join("");
+  return (
+    invites().map(invitation).join("") + html ||
+    emptyBlock(
+      "bell",
+      "Уведомлений пока нет",
+      "Здесь появятся приглашения, заявки и решения хостов.",
+      state.service ? "" : toxButton(),
+    )
+  );
+}
+function conversation() {
+  const f = friends();
+  if (!f.length)
+    return emptyBlock(
+      "messages-square",
+      "Личные сообщения",
+      "Добавьте друга, чтобы начать диалог.",
+      btn("addfriends", "Найти друзей", "soft small"),
+    );
+  if (!f.includes(chat)) chat = f[0];
+  const msgs = state.events.filter((e) => e.kind === "chat"),
+    thread = msgs.filter((e) => e.peer === chat).reverse();
+  return `<div class="messenger"><div class="threads">${f.map((k) => btn("chat:" + k, ava(k, 32, true) + `<span class="twoline"><b>${person(k)}</b><small>${esc(msgs.find((e) => e.peer === k)?.text || "Новый диалог")}</small></span>` + count(unread(k) ? 1 : 0), "who thread " + (chat === k ? "selected" : ""))).join("")}</div>
+<div class="thread-main"><div class="line thread-head">${btn("user:" + chat, ava(chat, 33, true) + `<span class="twoline"><b>${person(chat)}</b><small>${user(chat).online ? "В сети" : "Не в сети"}</small></span>`, "who")}${ib("invite:" + chat, "gamepad-2", "Пригласить в игру", "soft")}</div>
+<div class="messages">${thread.map((e) => `<div class="bubble ${e.sent ? "mine" : ""}">${esc(e.text)}<small>${when(e.created)}${e.sent ? " · " + statuses[e.state] : ""}</small></div>`).join("") || "<center>Напишите первое сообщение</center>"}</div>
+<form id="say" class="field"><input aria-label="Сообщение" id="msg" placeholder="Написать сообщение…" maxlength="240" autocomplete="off"><button type="submit" class="primary ico" aria-label="Отправить">${ic("arrow-up")}</button></form></div></div>`;
+}
+function results() {
+  if (page === "friends") {
+    const list = people().filter(
+      (k) => (tab === 1 || user(k).friend) && matches(user(k).name + " " + user(k).tag),
+    );
+    return (
+      list.map((k) => personRow(k, true)).join("") ||
+      emptyBlock(
+        "users-round",
+        filter ? "Нет совпадений" : "Здесь появятся игроки",
+        state.service
+          ? "Поиск охватывает доступных участников Tox и недавние встречи."
+          : "Для поиска по нику подключитесь к Tox.",
+        toxButton(),
+      )
+    );
+  }
+  let list = page === "servers" ? remote() : page === "sessions" ? sessions() : state.worlds;
+  list = list.filter(
+    (w) =>
+      matches(
+        w.title +
+          " " +
+          (w.remote ? user(w.id).name + " " + w.pack + " " + user(w.id).tag : w.mods.join(" ")),
+      ) &&
+      (!tab || (w.remote && user(w.id).friend)),
+  );
+  return list.length
+    ? listing(list, grid && ["servers", "worlds"].includes(page))
+    : filter || tab
+      ? empty("Совпадений нет")
+      : page === "servers"
+        ? connectBlock()
+        : emptyBlock(
+            "radio",
+            "Активных сессий нет",
+            "Запустите свой мир или найдите доступную игру.",
+            btn("page:servers", "Серверы", "soft small"),
+          );
+}
+function section() {
+  const title = groups.find((g) => g[0] === page)[2];
+  const action = ["worlds", "sessions"].includes(page)
+    ? createBtn()
+    : page === "friends"
+      ? btn("addfriends", ic("user-round-plus", 16) + "Найти друзей", "primary")
+      : page === "packs"
+        ? btn("manage:2", "Управление модами", "soft")
+        : page === "servers"
+          ? toxButton()
+          : "";
+  const top = head(title, action);
+  if (page === "alerts") return top + alerts();
+  if (page === "messages") return top + conversation();
+  const tabs =
+    page === "friends"
+      ? ["Друзья", "Все игроки"]
+      : ["servers", "sessions"].includes(page)
+        ? ["Все", "Друзья"]
+        : [];
+  return (
+    top +
+    `<div class="toolbar">${tabs.length ? switcher(tabs, tab) : ""}${search(page === "friends" ? "Найти по нику или метке" : "Поиск по названию или сборке", filter)}${["servers", "worlds"].includes(page) ? ib("layout", grid ? "layout-list" : "layout-grid", "Изменить вид") : ""}</div><div id="results">${results()}</div>`
+  );
+}
+function render(animate = false) {
+  const input = document.activeElement,
+    focusId = input?.id,
+    draft = input?.value,
+    start = input?.selectionStart,
+    end = input?.selectionEnd;
+  const scroll = $("#stage").scrollTop,
+    navScroll = $("#rail nav")?.scrollTop || 0,
+    friendScroll = $(".f-scroll")?.scrollTop || 0;
+  rail();
+  sidebar();
+  $("#page").innerHTML = page === "home" ? dashboard() : section();
+  $("#stage").scrollTop = animate ? 0 : scroll;
+  $("#rail nav").scrollTop = navScroll;
+  $(".f-scroll").scrollTop = friendScroll;
+  if (animate) animatePage();
+  if (["msg", "filter"].includes(focusId) && $("#" + focusId)) {
+    const el = $("#" + focusId);
+    el.value = draft;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(start, end);
+  }
+  if (page === "messages" && $(".messages")) {
+    $(".messages").scrollTop = $(".messages").scrollHeight;
+    const e = unread(chat);
+    if (e && document.hasFocus()) send("read", { id: chat, mid: e.id });
+  }
+}
+function go(next) {
+  const pos = $(".nav.active")?.getBoundingClientRect();
+  closeModal();
+  document.body.classList.remove("show-nav", "show-friends");
+  page = next;
+  tab = 0;
+  filter = "";
+  render(true);
+  const target = $(".nav.active");
+  if (pos && target && !reduce() && innerWidth > 930)
+    target.animate(
+      [
+        { transform: "translateY(" + (pos.y - target.getBoundingClientRect().y) + "px)" },
+        { transform: "translateY(0px)" },
+      ],
+      { duration: 320, easing: "cubic-bezier(.23,.82,.22,1)", pseudoElement: "::before" },
+    );
+}
+const input = (label, id, value, max, extra = "") =>
+  `<label class="caption">${label}<input autocomplete="off" id="${id}" value="${esc(value)}" maxlength="${max}" ${extra}></label>`;
+const buttons = (html) => `<div class="buttons end">${html}</div>`;
+const link = (op, k, title, sub) =>
+  btn(
+    op,
+    ic(k, 20) +
+      `<span class="twoline"><b>${title}</b><small>${sub}</small></span>` +
+      ic("chevron-right", 16),
+    "option",
+  );
+function network() {
+  dialog(
+    "network",
+    heading(
+      "Сеть Tox",
+      "Участники общих групп увидят ваш ник. Прямое соединение может раскрыть IP. Сервер публикуется отдельно.",
+    ) +
+      input("Ник в Tox", "nickname", state.prefs.nick, 32, state.service ? "readonly" : "") +
+      pair("Подключение", net()) +
+      pair("Группы с участниками", state.coverage.join(", ") || "Пока нет") +
+      (state.error ? `<p class="copy">${esc(state.error)}</p>` : "") +
+      buttons(
+        (state.key ? btn("key:" + state.key, "Копировать ключ", "quiet") : "") +
+          btn("connect", state.service ? "Отключиться" : "Подключиться", "primary"),
+      ),
+  );
+}
+function settings() {
+  dialog(
+    "settings",
+    heading("Настройки") +
+      `<div class="pair"><span>Оформление</span>${switcher([ic("sun", 16) + "Светлое", ic("moon", 16) + "Тёмное"], +state.prefs.dark, "theme")}</div>` +
+      link("profile", "user-round", "Мой профиль", esc(state.prefs.nick || "Настроить профиль")) +
+      link("network", "signal", "Сеть Tox", net()) +
+      link("google", "cloud", "Google Drive", state.drive ? "Авторизация сохранена" : "Вход через Google") +
+      link("manage:5", "history", "Общий мир", "Сохранения и история версий") +
+      link("manage:0", "sliders-horizontal", "Управление сервером", "Игроки, моды, копии и консоль") +
+      link("manage:6", "book-open", "Справка", "Как настроить игру"),
+  );
+}
+function profile() {
+  avatar = state.prefs.avatar;
+  dialog(
+    "profile",
+    heading(
+      "Мой профиль",
+      state.service
+        ? "Чтобы сменить ник, отключитесь от Tox."
+        : "Ник виден в Tox. Имя и аватар хранятся на этом ПК.",
+    ) +
+      `<div class="faces">${Array.from({ length: 8 }, (_, i) => btn("skin:" + i, face(i, 38), "skin " + (i === avatar ? "picked" : ""), "Аватар " + (i + 1))).join("")}</div>` +
+      input("Ник", "nickname", state.prefs.nick, 32, state.service ? "readonly" : "") +
+      input("Имя в приветствии", "display", state.prefs.display, 22) +
+      buttons(btn("network", "Сеть Tox", "quiet") + btn("saveprofile", "Сохранить", "primary")),
+  );
+}
+function find(peopleOnly) {
+  dialog(
+    peopleOnly ? "people" : "find",
+    `<div class="line">${search(peopleOnly ? "Введите ник или метку" : "Найти мир, игрока или раздел…", "", "query")}${btn("close", "Esc", "quiet")}</div><div class="hits"></div>`,
+  );
+  hits("");
+}
+function hits(q) {
+  let list = people()
+    .filter((k) => matches(user(k).name + " " + user(k).tag, q))
+    .map((k) => btn("user:" + k, ava(k, 31) + person(k) + " <small>#" + user(k).tag + "</small>", "hit"));
+  if (modal === "find")
+    list.push(
+      ...all()
+        .filter((w) => matches(w.title, q))
+        .map((w) => btn("world:" + w.id, art(w, "mini") + esc(w.title), "hit")),
+      ...groups.filter((g) => matches(g[2], q)).map((g) => btn("page:" + g[0], ic(g[1]) + g[2], "hit")),
+    );
+  $(".hits").innerHTML =
+    list.slice(0, 40).join("") ||
+    emptyBlock(
+      "users-round",
+      "Ник не найден",
+      state.service
+        ? "Видны только участники общих групп и недавние встречи."
+        : "Для поиска подключитесь к сети.",
+      toxButton(),
+    );
+  $(".hit")?.classList.add("selected");
+}
+function userView(k) {
+  const u = user(k);
+  if (!u) return closeModal();
+  dialog(
+    "user",
+    heading(person(k), "Профиль #" + u.tag) +
+      personRow(k, true) +
+      pair("Последняя встреча", u.online ? "Сейчас" : when(u.seen)) +
+      buttons(
+        btn("key:" + k, ic("copy", 15) + "Ключ", "quiet") +
+          (u.friend ? btn("invite:" + k, "Пригласить", "soft") : "") +
+          (state.servers[k] ? btn("world:" + k, "Сервер", "primary") : ""),
+      ),
+  );
+}
+
+function worldView(id, part = 0) {
+  const w = world(id);
+  if (!w) return closeModal();
+  sheet = id;
+  slot = part;
+  const playing = active(w),
+    remote = w.remote;
+  const controls = remote
+    ? btn("join:" + id, "Запросить вход", "primary")
+    : playing
+      ? btn("stop", ic("square", 14) + "Завершить", "soft") +
+        (state.ready ? btn("invite", ic("user-round-plus", 16) + "Пригласить", "primary") : "")
+      : btn("launch:" + id, play + "Запустить", "primary") +
+        (id !== state.active ? btn("select:" + id, "Выбрать", "soft") : "");
+  let detail =
+    pair("Версия", "Minecraft Java 1.20.1") + pair("Сборка", remote ? esc(w.pack) : "Forge 47.4.32");
+  if (remote)
+    detail +=
+      pair("Хост", btn("user:" + id, person(id) + " #" + user(id).tag, "quiet")) +
+      pair("Игроки", w.online + " / " + w.max);
+  else if (playing)
+    detail +=
+      pair("Состояние", live()) +
+      pair("Доступ", vis[state.audience || "hidden"]) +
+      (state.ready
+        ? link("address:0", "copy", "Адрес на ПК", "Скопировать локальный адрес") +
+          (state.tunnel ? link("address:1", "link", "Адрес e4mc", "Скопировать адрес для друзей") : "") +
+          (state.online
+            ? link("privacy", "shield", "Видимость сервера", "Настроить приглашения и каталог")
+            : "")
+        : "") +
+      link("manage:4", "monitor", "Консоль", "Состояние запуска и журнал Forge");
+  else
+    detail +=
+      pair("Сохранение", w.saved ? "На этом ПК" : "При первом запуске") +
+      link("rename:" + id, "pencil", "Оформление", "Изменить название и обложку");
+  if (!remote && id !== "cloud" && (w.saved || playing))
+    detail += link("clone:" + id, "folder-plus", "Создать из сессии", "Сделать независимую копию мира");
+  if (part === 1)
+    detail = remote
+      ? pair("Сборка", esc(w.pack)) +
+        `<p class="copy">Описание передал хост. Список модов по сети не передаётся.</p>`
+      : pair("Загрузчик", "Forge 47.4.32") +
+        w.mods.map((name) => `<div class="modfile">${ic("package", 16)}${esc(name)}</div>`).join("") +
+        (id === state.active ? buttons(btn("manage:2", "Управление модами", "soft")) : "");
+  if (part === 2)
+    detail = remote
+      ? pair("Игроки", w.online + " / " + w.max) + personRow(id, true)
+      : pair("В игре", playing ? esc(state.players || "Ожидание запуска") : "Сервер выключен") +
+        (id === state.active ? link("manage:1", "users", "Белый список", "Настроить допуск игроков") : "");
+  dialog(
+    "world",
+    `<div class="sheet-art">${art(w, "banner")}${ib("close", "x", "Закрыть", "glass")}</div><div class="sheet-body"><div class="line"><span class="chip">${playing ? '<i class="live"></i>' + (remote ? "В сети" : live()) : ic("hard-drive", 14) + "На ПК"}</span><span class="grow"></span>${star(w)}</div><h2>${esc(w.title)}</h2><p class="copy">${summary(w)}</p><div class="buttons">${controls}</div>${switcher(["Обзор", "Сборка", "Игроки"], part, "detail")}${detail}</div>`,
+  );
+}
+function launch(id) {
+  if (state.busy || state.running) return toast(state.busy || "Сначала завершите текущую сессию.");
+  dialog(
+    "launch",
+    heading(
+      "Запуск · " + esc(world(id).title),
+      "Сервер останется скрытым в каталоге, пока вы сами не измените видимость.",
+    ) +
+      link("start:" + id + ":0", "hard-drive", "Только на ПК", "Локальный мир без туннеля") +
+      link("start:" + id + ":1", "users-round", "Для друзей", "Создать адрес e4mc с белым списком"),
+  );
+}
+function wizard(mode, id = state.active) {
+  if (state.busy || state.cloud) return toast(state.busy || "Сначала завершите облачную сессию.");
+  if (state.running && mode !== "clone")
+    return toast("Во время игры доступно создание из активной сессии.");
+  source = id;
+  const w = world(id);
+  cover = mode === "edit" ? w.art : (w.art + 1) % 7;
+  dialog(
+    mode,
+    heading(
+      mode === "edit" ? "Оформление мира" : "Создать сервер",
+      mode === "edit"
+        ? ""
+        : mode === "clone"
+          ? "Скопируем сохранение, настройки, белый список и моды. Активную сессию потребуется остановить."
+          : "Мир создастся при первом запуске. Настройки, белый список и моды будут взяты из выбранной сборки.",
+    ) +
+      (mode === "edit" ? "" : switcher(["С нуля", "Из сессии"], mode === "clone" ? 1 : 0, "creation")) +
+      input(
+        "Название сервера",
+        "title",
+        mode === "edit" ? w.title : mode === "clone" ? (w.title + " · копия").slice(0, 48) : "",
+        48,
+        'placeholder="Например, Зелёный берег"',
+      ) +
+      (mode === "edit"
+        ? ""
+        : `<label class="caption">${mode === "clone" ? "Сессия на этом ПК" : "Сборка"}<select id="source">${state.worlds
+            .filter((v) => !state.running || v.id === id)
+            .map(
+              (v) =>
+                `<option value="${v.id}" ${v.id === id ? "selected" : ""}>${esc(v.title)} · Forge · ${v.mods.length} мод.</option>`,
+            )
+            .join("")}</select></label>`) +
+      `<div class="caption">Обложка</div><div class="covers">${[0, 1, 2, 3, 4, 5, 6].map((i) => btn("cover:" + i, art({ art: i }, "sample"), "swatch " + (cover === i ? "picked" : ""), "Обложка " + (i + 1))).join("")}</div>` +
+      buttons(
+        btn("close", "Отмена", "quiet") +
+          btn("saveworld", mode === "edit" ? "Сохранить" : "Создать сервер", "primary"),
+      ),
+    true,
+  );
+}
+function privacy() {
+  if (!state.ready || !state.online)
+    return dialog(
+      "privacy",
+      heading("Видимость сервера", "Для приглашений нужен работающий сервер в режиме «Для друзей».") +
+        buttons(
+          state.running
+            ? btn("manage:4", "Открыть консоль", "soft")
+            : btn("launch:" + state.active, play + "Запустить", "primary"),
+        ),
+    );
+  if (!state.service) return network();
+  const choices = [
+    ["invite", "mail", "По приглашению", "Только выбранным друзьям"],
+    ["friends", "users-round", "Только друзья", "Всем друзьям в Tox"],
+    ["public", "globe", "Открытый", "Всем участникам каталога, включая незнакомых"],
+  ];
+  dialog(
+    "privacy",
+    heading(
+      "Видимость сервера",
+      "Текущий режим · " +
+        vis[state.audience || "hidden"] +
+        ". Смена режима отзывает предыдущую карточку. Уже выданный адрес действует до остановки сервера.",
+    ) +
+      (state.available
+        ? input("Название", "title", local().title, 48) +
+          input("Сборка", "pack", "Forge 47.4.32", 48) +
+          choices.map(([key, k, t, s]) => link("visibility:" + key, k, t, s)).join("")
+        : `<p class="copy">${esc(state.reason)}</p>` + buttons(btn("check", "Проверить адрес", "soft"))) +
+      (state.audience
+        ? link("visibility:hidden", "lock", "Скрыть сервер", "Остановить показ карточки")
+        : ""),
+  );
+}
+function invite(k) {
+  if (!state.game || !state.audience) return privacy();
+  const f = k ? [k] : friends();
+  dialog(
+    "inviting",
+    heading("Пригласить в игру", "Друг получит личное приглашение на две минуты. Вход подтверждает хост.") +
+      (f
+        .map(
+          (key) =>
+            `<div class="pair">${ava(key, 32, true)}<b class="grow">${person(key)}</b>${btn("send:" + key, ic("send", 15) + "Пригласить", "soft small")}</div>`,
+        )
+        .join("") || buttons(btn("addfriends", "Найти друзей", "primary"))),
+  );
+}
+function act(action, el) {
+  const [op, id, mid] = action.split(":");
+  const submit = (name, data = {}) => {
+    closeModal();
+    send(name, data);
+  };
+  switch (op) {
+    case "page":
+      return go(id);
+    case "nav":
+    case "pals": {
+      const left = op === "nav",
+        mobile = matchMedia(left ? "(max-width: 930px)" : "(max-width: 1170px)").matches;
+      return document.body.classList.toggle(
+        mobile ? (left ? "show-nav" : "show-friends") : left ? "compact" : "no-friends",
+      );
+    }
+    case "close":
+      return closeModal();
+    case "layout":
+      grid = !grid;
+      return render();
+    case "tab":
+      tab = +id;
+      return render();
+    case "find":
+    case "addfriends":
+      return find(op === "addfriends");
+    case "profile":
+      return profile();
+    case "skin":
+    case "cover":
+      if (op === "skin") avatar = +id;
+      else cover = +id;
+      $("#overlay .picked")?.classList.remove("picked");
+      el.classList.add("picked");
+      return;
+    case "saveprofile":
+      if (!$("#nickname").value.trim()) return toast("Введите ник.");
+      return submit("profile", { nick: $("#nickname").value, display: $("#display").value, avatar });
+    case "settings":
+      return settings();
+    case "theme":
+      return send("theme", { dark: !!+id });
+    case "network":
+      return network();
+    case "connect":
+      if (!state.service && !$("#nickname").value.trim()) return toast("Введите ник.");
+      return submit("connect", { nick: $("#nickname").value });
+    case "google":
+      return dialog(
+        "google",
+        heading(
+          "Google Drive",
+          state.drive
+            ? "Авторизация сохранена на ПК. Вход в другой аккаунт изменит подключение rclone."
+            : "В браузере Google запросит доступ к файлам, созданным или открытым через приложение. Авторизация сохраняется на ПК.",
+        ) +
+          buttons(
+            btn("manage:5", "Общий мир", "quiet") +
+              btn("drive", state.drive ? "Войти заново" : "Войти через Google", "primary"),
+          ),
+      );
+    case "drive":
+      return submit("drive");
+    case "manage":
+      return submit("manage", { id: +id });
+    case "fav":
+      return send("favorite", { id });
+    case "world":
+      return worldView(id, page === "packs" ? 1 : 0);
+    case "detail":
+      return worldView(sheet, +id);
+    case "launch":
+      return launch(id);
+    case "start":
+      return submit("start", { id, public: mid === "1" });
+    case "stop":
+      return dialog(
+        "stop",
+        heading("Завершить сессию?", "Forge сохранит прогресс и отключит игроков.") +
+          buttons(btn("close", "Отмена", "quiet") + btn("finish", "Завершить", "primary")),
+      );
+    case "finish":
+      return submit("stop");
+    case "select":
+      return submit("select", { id });
+    case "address":
+      return send("address", { remote: id === "1" });
+    case "new":
+      return wizard(state.running ? "clone" : "new");
+    case "clone":
+      return wizard("clone", id);
+    case "rename":
+      return wizard("edit", id);
+    case "creation":
+      return wizard(+id ? "clone" : "new", source);
+    case "saveworld": {
+      const title = $("#title").value.trim();
+      if (!title) return toast("Введите название сервера.");
+      return submit(modal === "edit" ? "rename" : "create", {
+        id: $("#source")?.value || source,
+        title,
+        clone: modal === "clone",
+        art: cover,
+      });
+    }
+    case "privacy":
+      return privacy();
+    case "visibility":
+      return submit("visibility", { id, title: $("#title")?.value, pack: $("#pack")?.value });
+    case "check":
+      return submit("check");
+    case "user":
+      return userView(id);
+    case "key":
+      return send("key", { id });
+    case "friend":
+      submit("friend", { id });
+      return go("alerts");
+    case "chat":
+      chat = id;
+      go("messages");
+      return $("#msg")?.focus();
+    case "invite":
+      return invite(id);
+    case "send":
+      submit("invite", { id, game: state.game });
+      return go("alerts");
+    case "dismiss":
+      return send("read", { id, mid, invitation: true });
+    case "join": {
+      const w = world(id);
+      if (!w) return closeModal();
+      sheet = id;
+      dialog(
+        "join",
+        heading(
+          "Запросить вход",
+          "Хост увидит ваш игровой ник. После одобрения адрес появится в уведомлениях.",
+        ) +
+          input(
+            "Ник Minecraft",
+            "nickname",
+            /^[A-Za-z0-9_]{3,16}$/.test(state.prefs.nick) ? state.prefs.nick : "",
+            16,
+          ) +
+          buttons(btn("request:" + id + ":" + w.game, "Отправить запрос", "primary")),
+      );
+      return;
+    }
+    case "request": {
+      const nick = $("#nickname").value.trim();
+      if (!/^[A-Za-z0-9_]{3,16}$/.test(nick))
+        return toast("Укажите 3–16 латинских букв, цифр или знаков _.");
+      submit("join", { id, nick, game: mid });
+      return go("alerts");
+    }
+    case "yes":
+    case "deny":
+      return send("decide", { id, mid, yes: op === "yes" });
+    case "copy":
+      return send("copy", { id, mid });
+  }
+}
+document.addEventListener("click", (ev) => {
+  const el = ev.target.closest("[data-a]");
+  if (el) act(el.dataset.a, el);
+  else if (ev.target === $("#overlay") || ev.target === $("#shade")) {
+    closeModal();
+    document.body.classList.remove("show-nav", "show-friends");
+  }
+});
+document.addEventListener("input", (e) => {
+  if (e.target.id === "filter") {
+    filter = e.target.value;
+    $("#results").innerHTML = results();
+  }
+  if (e.target.id === "query") hits(e.target.value);
+});
+document.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (e.target.id !== "say") return;
+  const text = $("#msg").value.trim();
+  if (!text) return;
+  if (new TextEncoder().encode(JSON.stringify(text)).length > 320)
+    return toast("Сократите сообщение до 320 байт.");
+  send("chat", { id: chat, text });
+  $("#msg").value = "";
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeModal();
+    document.body.classList.remove("show-nav", "show-friends");
+  }
+  if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
+    e.preventDefault();
+    find(false);
+  }
+  if (["people", "find"].includes(modal)) {
+    const list = $$(".hit"),
+      i = list.indexOf($(".hit.selected"));
+    if (i < 0) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      list[i].click();
+    }
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const next = list[(i + (e.key === "ArrowUp" ? -1 : 1) + list.length) % list.length];
+      list[i].classList.remove("selected");
+      next.classList.add("selected");
+      next.scrollIntoView({ block: "nearest" });
+    }
+  }
+});
+function receive(data) {
+  const first = !state,
+    prev = state;
+  state = JSON.parse(data);
+  if (first) page = state.section;
+  const redraw = () => {
+    document.documentElement.classList.toggle("dark", state.prefs.dark);
+    render(first);
+    if (modal === "world") worldView(sheet, slot);
+    if (modal === "settings") settings();
+    if (modal === "find" || modal === "people") hits($("#query").value);
+  };
+  if (!first && prev.prefs.dark !== state.prefs.dark && !reduce() && document.startViewTransition)
+    document.startViewTransition(redraw);
+  else redraw();
+}
+new QWebChannel(qt.webChannelTransport, (channel) => {
+  bridge = channel.objects.panel;
+  bridge.changed.connect(receive);
+  bridge.notice.connect(toast);
+  send("init");
+});

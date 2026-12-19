@@ -22,6 +22,24 @@ def fetch(url, filename, sha):
     return path
 
 
+def install_panel():
+    qt = TOOLS / "qt-desktop"
+    if not all((qt / "PySide6" / name).is_file() for name in (
+        "Qt6Core.dll", "QtWebChannel.pyd", "QtWebEngineWidgets.pyd", "QtWebEngineProcess.exe",
+    )):
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--only-binary=:all:", "--upgrade",
+             "--target", qt, "PySide6-Addons==6.12.1", "PySide6-WebEngine==6.12.1.140"],
+            check=True,
+        )
+    if not (TOOLS / "build-mods/cryptography").is_dir():
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--only-binary=:all:",
+             "--target", TOOLS / "build-mods", "cryptography==51.0.1", "packaging==26.4"],
+            check=True,
+        )
+
+
 def install():
     if sys.platform != "win32" or sys.version_info < (3, 13):
         raise SystemExit("Используйте Python 3.13 x64 в Windows.")
@@ -33,26 +51,7 @@ def install():
         if input("Если вы принимаете EULA, введите YES: ").strip() != "YES":
             raise SystemExit("Установка отменена.")
         eula.write_text("eula=true\n", "ascii")
-    if not (TOOLS / "qt/PySide6/Qt6Core.dll").exists():
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--only-binary=:all:",
-                "--target",
-                TOOLS / "qt",
-                "PySide6-Essentials==6.12.1",
-            ],
-            check=True,
-        )
-    if not (TOOLS / "build-mods/cryptography").is_dir():
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--only-binary=:all:",
-             "--target", TOOLS / "build-mods", "cryptography==51.0.1", "packaging==26.4"],
-            check=True,
-        )
+    install_panel()
     if not files.JAVA.exists():
         java = fetch(
             "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_windows_hotspot_17.0.21.1_2.zip",
@@ -80,7 +79,8 @@ def install():
         )
         shutil.copyfile(relay, files.MODS / files.RELAY)
     if not (files.SERVER / "server.properties").exists():
-        seed = sync.prepare(sync.DATA / "setup")
+        seed = sync.prepare(sync.DATA / ("local-setup" if "--local" in sys.argv else "setup"),
+                            initial_nick="" if "--local" in sys.argv else "Vlad")
         for filename in (
             "config/e4mc/e4mc.toml",
             "whitelist.json",
@@ -103,7 +103,11 @@ def install():
         with zipfile.ZipFile(arc) as z:
             with z.open("rclone-v1.76.1-windows-amd64/rclone.exe") as src, sync.RCLONE.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
-    subprocess.run(["git", "ls-remote", sync.REPO, "HEAD"], check=True)
+    if "--local" in sys.argv:
+        print("Панель готова. Запустите СЕРВЕР.cmd и добавьте свой ник в Управление → Игроки.")
+        return
+    if "--shared" not in sys.argv:
+        subprocess.run(["git", "ls-remote", sync.REPO, "HEAD"], check=True)
     if not sync.CFG.exists() or "token =" not in sync.CFG.read_text("utf8"):
         print("В браузере подтвердите доступ Google Drive для rclone.")
         connect = TOOLS / "drive-connect.exe"
@@ -122,9 +126,15 @@ def install():
             ],
             check=True,
         )
+    if "--shared" in sys.argv:
+        print("Настройте профиль через shared_world.py. Инструкция в SHARED_WORLD.md.")
+        return
     sync.Drive().check()
     print("Проверка завершена. Откройте ОБЛАКО.cmd.")
 
 
 if __name__ == "__main__":
-    install()
+    if "--ui" in sys.argv:
+        install_panel()
+    else:
+        install()
