@@ -1,0 +1,128 @@
+from pathlib import Path
+from datetime import datetime
+from zipfile import ZipFile, ZIP_DEFLATED
+import re
+import subprocess
+import zipfile
+import json
+import uuid
+import hashlib
+
+ROOT = Path(__file__).resolve().parent
+SERVER = ROOT / 'server'
+MODS = SERVER / 'mods'
+OUT = ROOT / 'share'
+BACKUPS = ROOT / 'backups'
+JAVA = ROOT / 'tools/jdk-17.0.21.1+2-jre/bin/java.exe'
+VERSION = '1.20.1-47.4.32'
+RELAY = 'e4mc-forge-6.2.3.jar'
+CONFIG = SERVER / 'config/e4mc/e4mc.toml'
+
+
+def offline_profile(name):
+    if not re.fullmatch('[a-zA-Z0-9_]{3,16}', name):
+        raise ValueError('Неверный ник')
+    # Minecraft's UUID.nameUUIDFromBytes("OfflinePlayer:" + name).
+    key = hashlib.md5(('OfflinePlayer:' + name).encode(), usedforsecurity=False).digest()
+    return {'uuid': str(uuid.UUID(bytes=key, version=3)), 'name': name}
+
+
+def offline_whitelist(name, add):
+    path = SERVER / 'whitelist.json'
+    profiles = json.loads(path.read_text('utf8'))
+    kept = [p for p in profiles if p['name'].lower() != name.lower()]
+    if add:
+        kept.append(offline_profile(name))
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(kept, indent=2), 'utf8')
+    tmp.replace(path)
+
+
+def settings():
+    return dict(line.split('=', 1) for line in (SERVER/'server.properties').read_text('latin1').splitlines()
+                if '=' in line and not line.startswith('#'))
+
+
+def launch(public):
+    props = settings()
+    required = {'server-ip':'127.0.0.1', 'server-port':'25565', 'level-name':'world'}
+    if public:
+        required.update({'white-list':'true', 'enforce-whitelist':'true'})
+    for key, value in required.items():
+        if props.get(key) != value:
+            raise ValueError(f'В server.properties требуется {key}={value}')
+    if not (MODS / RELAY).is_file():
+        raise FileNotFoundError(f'Верните {RELAY} из tools в server/mods')
+    conf, count = re.subn(r'(?m)^hostEnabled = (true|false)$',
+                          'hostEnabled = ' + str(public).lower(), CONFIG.read_text('utf8'))
+    if count != 1:
+        raise ValueError('Проверьте hostEnabled в config/e4mc/e4mc.toml')
+    CONFIG.write_text(conf, 'utf8')
+    return subprocess.Popen([JAVA, '@user_jvm_args.txt',
+        f'@libraries/net/minecraftforge/forge/{VERSION}/win_args.txt', 'nogui'],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        cwd=SERVER, creationflags=subprocess.CREATE_NO_WINDOW,
+        text=True, encoding='utf8', errors='replace', bufsize=1)
+
+
+def safe_files(folder):
+    for f in folder.iterdir():
+        if f.is_symlink() or f.is_junction():
+            continue
+        if f.is_file():
+            yield f
+        elif f.is_dir():
+            yield from safe_files(f)
+
+
+def backup():
+    if not (SERVER/'world/level.dat').exists():
+        raise FileNotFoundError('Мир ещё не создан')
+    BACKUPS.mkdir(exist_ok=True)
+    target = BACKUPS / datetime.now().strftime('world-%Y-%m-%d_%H-%M-%S.zip')
+    temp = target.with_suffix('.tmp')
+    try:
+        with ZipFile(temp, 'w', ZIP_DEFLATED, compresslevel=2) as z:
+            for f in safe_files(SERVER):
+                rel = f.relative_to(SERVER)
+                if rel.parts[0] in ('world','config','defaultconfigs','mods','kubejs','scripts',
+                                     'server.properties','ops.json','whitelist.json','banned-ips.json',
+                                     'banned-players.json','user_jvm_args.txt') and f.name != 'session.lock':
+                    z.write(f, rel)
+        temp.rename(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
+
+
+def common_jars():
+    return sorted(f for f in MODS.glob('*.jar') if not f.name.lower().startswith('e4mc')
+                  and f.is_file() and not f.is_symlink())
+
+
+def pack(jars):
+    OUT.mkdir(exist_ok=True)
+    target = OUT / f'Friends-Forge-{VERSION}.zip'
+    temp = target.with_suffix('.tmp')
+    allowed = set(common_jars())
+    try:
+        with ZipFile(temp, 'w') as z:
+            z.mkdir('mods/')
+            for f in jars:
+                if f not in allowed or not zipfile.is_zipfile(f):
+                    raise ValueError(f'Проверьте файл {f.name}')
+                z.write(f, 'mods/' + f.name)
+            info = ('Minecraft Java 1.20.1  /  Forge 47.4.32  /  Java 17\r\n'
+                    'https://files.minecraftforge.net/net/minecraftforge/forge/index_1.20.1.html\r\n\r\n'
+                    '1. В лаунчере выберите Forge этой версии и отдельную папку игры.\r\n'
+                    '2. Закройте игру. Сохраните старые моды отдельно. Перенесите папку mods из архива '
+                    'в эту папку игры. Мод e4mc игрокам не нужен.\r\n'
+                    '3. Сообщите свой ник хозяину. Дождитесь добавления в белый список.\r\n'
+                    '4. Откройте Сетевая игра → Прямое подключение. Введите свежий адрес от хозяина.\r\n'
+                    'После нового запуска сервера адрес меняется.\r\n\r\n'
+                    f'Общих модов: {len(jars)}\r\n' + '\r\n'.join(f.name for f in jars))
+            z.writestr('README.txt', info.encode('utf-8-sig'))
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target

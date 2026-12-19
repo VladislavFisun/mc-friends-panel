@@ -1,0 +1,16 @@
+/tools/
+/server/
+/backups/
+/share/
+/__pycache__/
+*.log
+*.tmp
+*.lock
+/cloud-local/
+*.conf
+.env
+.env.*
+*.pem
+*.key
+*credentials*.json
+*token*.json
