@@ -102,6 +102,34 @@ def common_jars():
                   and f.is_file() and not f.is_symlink())
 
 
+def shader_pack(jars):
+    """Export client graphics via Modrinth URLs and include checked shared mods."""
+    manifest = json.loads((ROOT / "shaders.json").read_text("utf8"))
+    default = next(
+        Path(entry["path"]).name for entry in manifest["files"]
+        if entry["path"].startswith("shaderpacks/ComplementaryReimagined_")
+    )
+    config = f"enableShaders=true\nshaderPack={default}\n"
+    allowed = set(common_jars())
+    OUT.mkdir(exist_ok=True)
+    target = OUT / f"F.K.A.E-Forge-{VERSION}.mrpack"
+    temp = target.with_suffix(".mrpack.tmp")
+    try:
+        with ZipFile(temp, "w", ZIP_DEFLATED) as z:
+            z.writestr("modrinth.index.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            z.writestr("overrides/config/oculus.properties", config)
+            for f in jars:
+                if f not in allowed or not zipfile.is_zipfile(f):
+                    raise ValueError(f"Проверьте файл {f.name}")
+                if f.name.lower().startswith(("oculus", "embeddium-", "optifine", "rubidium-", "iris-", "sodium-")):
+                    raise ValueError(f"Снимите отметку с {f.name}. В сборке уже есть Oculus и Embeddium.")
+                z.write(f, "overrides/mods/" + f.name)
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
+
+
 def pack(jars):
     OUT.mkdir(exist_ok=True)
     target = OUT / f'Friends-Forge-{VERSION}.zip'

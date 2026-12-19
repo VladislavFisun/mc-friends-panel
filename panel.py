@@ -296,9 +296,11 @@ class Panel(QWidget, Interface, Training):
             else ""
         )
         self.pack_btn.limit(self.busy or need_mods)
+        if not self.demo:
+            self.shader_btn.limit(self.busy)
         self.copy_jars.limit(need_mods)
         self.mod_hint.setText(
-            "Сборка ZIP и копирование списка станут доступны, когда вы добавите моды."
+            "Для обычного ZIP нужны общие моды. Сборку с шейдерами можно создать сразу."
             if not self.jarlist.count()
             else self.pack_btn.reason
             or "Снимите отметки с серверных модов. Отправьте готовый ZIP друзьям для установки в профиль Forge."
@@ -674,6 +676,10 @@ class Panel(QWidget, Interface, Training):
             self.events.put(("job", result))
 
         worker(work)
+
+    def export_shaders(self):
+        jars = [files.MODS / name for name in self.selected()]
+        self.job(lambda: files.shader_pack(jars), "Собираем профиль Forge с шейдерами…")
 
     def export(self):
         jars = [files.MODS / name for name in self.selected()]

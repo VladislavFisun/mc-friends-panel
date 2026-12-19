@@ -18,6 +18,53 @@ class PanelTests(unittest.TestCase):
         self.addCleanup(w.hide)
         return w
 
+    def test_shader_bundle_and_shared_mods(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from zipfile import ZipFile
+
+        import files
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            mods = root / "mods"
+            mods.mkdir()
+            with patch.object(files, "OUT", root / "share"), patch.object(files, "MODS", mods):
+                w = self.make_panel()
+                w.navigate(2)
+                self.assertFalse(w.shader_btn.reason)
+                with patch.object(w, "job") as job:
+                    w.shader_btn.click()
+                    result = job.call_args.args[0]()
+                self.assertEqual(result.suffix, ".mrpack")
+                with ZipFile(result) as pack:
+                    manifest = json.loads(pack.read("modrinth.index.json"))
+                    self.assertEqual(
+                        manifest["dependencies"], {"minecraft": "1.20.1", "forge": "47.4.32"}
+                    )
+                    paths = [entry["path"] for entry in manifest["files"]]
+                    self.assertEqual(sum(name.startswith("shaderpacks/") for name in paths), 3)
+                    self.assertEqual(sum(name.startswith("mods/") for name in paths), 2)
+                    for entry in manifest["files"]:
+                        self.assertTrue(entry["downloads"][0].startswith("https://cdn.modrinth.com/"))
+                        self.assertEqual(len(entry["hashes"]["sha512"]), 128)
+                        self.assertEqual(entry["env"]["server"], "unsupported")
+                    config = pack.read("overrides/config/oculus.properties").decode()
+                    selected = config.split("shaderPack=")[1].strip()
+                    self.assertIn("shaderpacks/" + selected, paths)
+                    self.assertIn("enableShaders=true", config)
+                shared = mods / "shared.jar"
+                relay = mods / files.RELAY
+                for jar in [shared, relay]:
+                    with ZipFile(jar, "w") as archive:
+                        archive.writestr("data", "test")
+                with ZipFile(files.shader_pack([shared])) as pack:
+                    self.assertIn("overrides/mods/shared.jar", pack.namelist())
+                    self.assertNotIn("overrides/mods/" + relay.name, pack.namelist())
+                with self.assertRaises(ValueError):
+                    files.shader_pack([relay])
+
     def test_brand_and_markdown_help(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

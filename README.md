@@ -2,6 +2,12 @@
 
 [Руководство по панели](GUIDE.md) доступно в разделе **Справка**. Поиск работает без интернета.
 
+## Клиентская сборка с шейдерами
+
+В разделе **Моды** нажмите **Собрать .mrpack**. Файл из папки `share` можно импортировать в Modrinth App. Он содержит отмеченные общие моды и список загрузок для Minecraft Java 1.20.1 с Forge 47.4.32. Обычный ZIP остаётся отдельной сборкой без шейдеров.
+
+Графика работает через [Oculus](https://modrinth.com/mod/oculus) и [Embeddium](https://modrinth.com/mod/embeddium). По умолчанию включён [Complementary Reimagined](https://modrinth.com/shader/complementary-reimagined). В настройках графики также доступны [Complementary Unbound](https://modrinth.com/shader/complementary-unbound) и [MakeUp Ultra Fast](https://modrinth.com/shader/makeup-ultra-fast-shaders). Автор Complementary — EminGT, Complementary Development. Автор MakeUp — KDXavier. За совместимость компонентов сборки отвечает её составитель. Modrinth скачивает оригинальные файлы по ссылкам из `shaders.json`.
+
 Прототип передачи отдельного мира Forge 47.4.32 между доверенными компьютерами с Windows. Хостом на время игры становится один из участников. Без работающего ПК игра недоступна. При смене хоста все выходят из игры и подключаются заново.
 
 ## Как проверить

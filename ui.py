@@ -399,6 +399,25 @@ class Interface:
         self.people.itemSelectionChanged.connect(self.controls)
 
     def mods(self, area):
+        if not self.demo:
+            graphics = card(area, pad=16)
+            title = row(graphics)
+            label(title, "Шейдеры для игроков", "title", 1)
+            self.shader_btn = self.btn(title, "Собрать .mrpack", self.export_shaders, "primary")
+            self.shader_btn.setIcon(icon("cube", "#ffffff"))
+            label(
+                graphics,
+                "Complementary Reimagined  ·  Unbound  ·  MakeUp Ultra Fast",
+                "ok",
+                wrap=True,
+            )
+            label(
+                graphics,
+                "Файл для Modrinth App включает выбранные ниже моды. "
+                "По умолчанию включён Reimagined. Сменить его можно в настройках графики Minecraft.",
+                "muted",
+                wrap=True,
+            )
         body = card(area, 1)
         head = row(body)
         label(head, "Моды для Forge 1.20.1", "title", 1)
