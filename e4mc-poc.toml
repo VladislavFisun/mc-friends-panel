@@ -1,0 +1,12 @@
+hideDomainInChat = false
+useBroker = true
+brokerUrl = "https://broker.e4mc.link/getBestRelay"
+relayHost = "test.e4mc.link"
+relayPort = 25575
+restoreDedicatedCommands = false
+useWhiteList = true
+hostEnabled = true
+dialtoneHostEnabled = false
+dialtonePlayerEnabled = false
+dialtoneRelayMap = "https://natives.e4mc.link/relaymap.json"
+dialtoneSanitizeTicket = true

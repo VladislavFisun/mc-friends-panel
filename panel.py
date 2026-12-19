@@ -31,6 +31,8 @@ class Panel(QWidget, Interface, Training):
     def __init__(self, demo=False):
         super().__init__()
         self.demo = demo
+        self.cloud = None
+        self.world_saved = False
         self.step = 0
         self.example_name = "Alex"
         self.proc = None
@@ -123,6 +125,14 @@ class Panel(QWidget, Interface, Training):
         if self.demo:
             self.mark_goal()
 
+    @property
+    def in_cloud(self):
+        return bool(self.cloud and self.cloud.live)
+
+    @property
+    def local_address(self):
+        return "127.0.0.1:25566" if self.in_cloud else LOCAL
+
     def controls(self, *_):
         if self.building:
             return
@@ -139,6 +149,8 @@ class Panel(QWidget, Interface, Training):
         if self.failed and not live:
             wait = "Запуск не удался. Проверьте ошибки на вкладке «Консоль»."
         mode = "Для друзей" if self.public else "Только на ПК"
+        if self.in_cloud:
+            mode = "Облако · " + mode
         state = (
             "Сохранение"
             if self.stopping
@@ -191,7 +203,13 @@ class Panel(QWidget, Interface, Training):
         self.stop_btn.setVisible(live)
         self.start_btn.limit(self.busy or ("Сервер уже запущен." if live else ""))
         self.stop_btn.limit(wait if self.stopping or not live else "")
-        self.stop_btn.setText("Сохраняем мир…" if self.stopping else "Остановить и сохранить")
+        self.stop_btn.setText(
+            "Сохраняем мир…"
+            if self.stopping
+            else "Остановить и передать"
+            if self.in_cloud
+            else "Остановить и сохранить"
+        )
         self.check_btn.limit(
             wait or ("Уже проверяем соединение. Дождитесь ответа." if self.pending else "")
         )
@@ -205,7 +223,7 @@ class Panel(QWidget, Interface, Training):
         )
         for i, (address, status, copy) in enumerate(self.address_lines):
             address.setText(
-                LOCAL
+                self.local_address
                 if not i
                 else self.host
                 if self.ready and self.host
@@ -298,6 +316,8 @@ class Panel(QWidget, Interface, Training):
             or "Команда list покажет игроков в мире. Выделите текст, чтобы скопировать только нужные строки."
         )
         self.log_selection()
+        if self.cloud:
+            self.cloud.update()
 
     def copy(self, text, confirmation):
         if self.demo:
@@ -307,7 +327,7 @@ class Panel(QWidget, Interface, Training):
 
     def copy_address(self, i):
         self.copy(
-            self.host if i else LOCAL,
+            self.host if i else self.local_address,
             "Адрес для друзей скопирован."
             if i
             else "Локальный адрес скопирован. Он работает только на этом ПК.",
@@ -440,7 +460,8 @@ class Panel(QWidget, Interface, Training):
             return
         try:
             self.online = files.settings().get("online-mode") == "true"
-            self.proc = files.launch(self.public)
+            self.proc = files.launch(self.public, port=25566 if self.in_cloud else 25565)
+            self.world_saved = False
         except Exception as e:
             self.note(str(e))
             QMessageBox.warning(self, "Запуск не удался", str(e))
@@ -459,9 +480,13 @@ class Panel(QWidget, Interface, Training):
 
     def process_line(self, data):
         self.note(data)
+        if "ThreadedAnvilChunkStorage: All dimensions are saved" in data:
+            self.world_saved = True
         found = re.search(r"\[e4mc/[^\]]*\]: Domain assigned: ([a-z0-9.-]+\.e4mc\.link)\s*$", data)
         if found and self.public and not self.stopping:
             self.host = found[1]
+            if self.in_cloud:
+                self.cloud.announced(self.host)
             if self.ready:
                 self.check()
             self.controls()
@@ -482,6 +507,11 @@ class Panel(QWidget, Interface, Training):
                 break
             if event == "line":
                 self.process_line(data)
+            elif event == "cloud":
+                self.cloud.done(*data)
+            elif event == "cloud_info":
+                self.cloud.message.setText(data)
+                self.note(data)
             elif event == "exit":
                 self.proc = None
                 self.failed = bool(data) or not (self.ready or self.stopping)
@@ -490,6 +520,18 @@ class Panel(QWidget, Interface, Training):
                 self.results = ["", ""]
                 self.pending.clear()
                 self.note(f"Сервер завершил работу. Код {data}. Подробности в server/logs/latest.log.")
+                if self.in_cloud:
+                    self.cloud.switch(False)
+                    self.navigate(5)
+                    if not self.failed and self.world_saved:
+                        self.cloud.submit("publish")
+                    else:
+                        self.closing = False
+                        self.cloud.message.setText(
+                            "Сохранение не подтверждено. Публикация отменена. Обновите статус и проверьте локальный мир."
+                        )
+                    self.controls()
+                    continue
                 self.controls()
                 if self.closing:
                     self.close()
@@ -526,12 +568,12 @@ class Panel(QWidget, Interface, Training):
             if host:
                 self.results[i] = "Проверяем…"
                 self.pending.add(i)
-                worker(self.probe, self.generation, i, host)
+                worker(self.probe, self.generation, i, host, 25566 if self.in_cloud and not i else 25565)
         self.controls()
 
-    def probe(self, generation, i, host):
+    def probe(self, generation, i, host, port):
         try:
-            msg = mc_status.ping(host)
+            msg = mc_status.ping(host, port)
             self.events.put(("ping", (generation, i, True, msg)))
         except Exception as e:
             self.events.put(("ping", (generation, i, False, str(e))))
@@ -580,7 +622,7 @@ class Panel(QWidget, Interface, Training):
             return
         event.ignore()
         if self.busy:
-            self.feedback("Дождитесь окончания записи архива.")
+            self.feedback(self.busy)
         elif self.stopping:
             self.closing = True
         elif (
@@ -635,6 +677,8 @@ if __name__ == "__main__":
         QMessageBox.information(None, "Сервер друзей", "Панель уже открыта. Найдите её на панели задач.")
     else:
         panel = Panel()
+        if "--cloud" in sys.argv:
+            panel.navigate(5)
         panel.show()
         if "--start" in sys.argv:
             QTimer.singleShot(300, panel.start)

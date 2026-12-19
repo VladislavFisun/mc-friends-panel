@@ -183,7 +183,16 @@ class Interface:
         tabs = row(base, 4)
         tabs.setContentsMargins(24, 0, 24, 0)
         self.tabs = QButtonGroup(self)
-        for i, name in enumerate(("Главная", "Игроки", "Моды", "Копии", "Консоль")):
+        pages = [
+            ("Главная", self.home),
+            ("Игроки", self.players),
+            ("Моды", self.mods),
+            ("Копии", self.backups),
+            ("Консоль", self.console_page),
+        ]
+        if not self.demo:
+            pages.append(("Облако", self.cloud_page))
+        for i, (name, _) in enumerate(pages):
             b = QPushButton(name)
             b.setObjectName("tab")
             b.setCursor(Qt.PointingHandCursor)
@@ -208,7 +217,7 @@ class Interface:
             self.prompt = label(guide, "", "", wrap=True)
         self.stack = QStackedWidget()
         base.addWidget(self.stack, 1)
-        for create in (self.home, self.players, self.mods, self.backups, self.console_page):
+        for _, create in pages:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -225,6 +234,11 @@ class Interface:
         self.feedback_line.setWordWrap(True)
         self.feedback_timer = QTimer(self, singleShot=True)
         self.feedback_timer.timeout.connect(self.reset_feedback)
+
+    def cloud_page(self, area):
+        from cloud_tab import CloudTab
+
+        self.cloud = CloudTab(self, area)
 
     def home(self, area):
         hero = Banner()

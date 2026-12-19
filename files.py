@@ -38,30 +38,32 @@ def offline_whitelist(name, add):
     tmp.replace(path)
 
 
-def settings():
-    return dict(line.split('=', 1) for line in (SERVER/'server.properties').read_text('latin1').splitlines()
+def settings(server=None):
+    return dict(line.split('=', 1) for line in ((server or SERVER)/'server.properties').read_text('latin1').splitlines()
                 if '=' in line and not line.startswith('#'))
 
 
-def launch(public):
-    props = settings()
-    required = {'server-ip':'127.0.0.1', 'server-port':'25565', 'level-name':'world'}
+def launch(public, server=None, port=25565):
+    server = server or SERVER
+    config = server/'config/e4mc/e4mc.toml'
+    props = settings(server)
+    required = {'server-ip':'127.0.0.1', 'server-port':str(port), 'level-name':'world'}
     if public:
         required.update({'white-list':'true', 'enforce-whitelist':'true'})
     for key, value in required.items():
         if props.get(key) != value:
             raise ValueError(f'В server.properties требуется {key}={value}')
-    if not (MODS / RELAY).is_file():
+    if not (server/'mods'/RELAY).is_file():
         raise FileNotFoundError(f'Верните {RELAY} из tools в server/mods')
     conf, count = re.subn(r'(?m)^hostEnabled = (true|false)$',
-                          'hostEnabled = ' + str(public).lower(), CONFIG.read_text('utf8'))
+                          'hostEnabled = ' + str(public).lower(), config.read_text('utf8'))
     if count != 1:
         raise ValueError('Проверьте hostEnabled в config/e4mc/e4mc.toml')
-    CONFIG.write_text(conf, 'utf8')
+    config.write_text(conf, 'utf8')
     return subprocess.Popen([JAVA, '@user_jvm_args.txt',
         f'@libraries/net/minecraftforge/forge/{VERSION}/win_args.txt', 'nogui'],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        cwd=SERVER, creationflags=subprocess.CREATE_NO_WINDOW,
+        cwd=server, creationflags=subprocess.CREATE_NO_WINDOW,
         text=True, encoding='utf8', errors='replace', bufsize=1)
 
 

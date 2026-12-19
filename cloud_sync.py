@@ -1,0 +1,356 @@
+"""PoC: a Git fast-forward acts as compare-and-swap. Drive stores immutable ZIPs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import files
+
+REPO = "https://github.com/VladislavFisun/mc-friends-panel.git"
+REF = "refs/heads/codex/world-poc"
+DATA = files.ROOT / "cloud-local"
+CFG = Path(os.environ["LOCALAPPDATA"]) / "MCFriendsPOC/rclone.conf"
+RCLONE = files.ROOT / "tools/rclone.exe"
+LIMIT = 2 * 1024**3
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def write_json(path, obj):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), "utf8")
+    tmp.replace(path)
+
+
+def run(args, cwd=None, stdin=None, timeout=90, desc="GitHub"):
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GCM_INTERACTIVE": "never",
+        "GIT_AUTHOR_NAME": "MC Friends",
+        "GIT_COMMITTER_NAME": "MC Friends",
+        "GIT_AUTHOR_EMAIL": "mc-friends@localhost",
+        "GIT_COMMITTER_EMAIL": "mc-friends@localhost",
+    }
+    p = subprocess.run(
+        args,
+        cwd=cwd,
+        env=env,
+        input=stdin,
+        capture_output=True,
+        timeout=timeout,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if p.returncode:
+        if b"quota exceeded" in p.stderr.lower() or b"ratelimit" in p.stderr.lower():
+            raise BlockingIOError("Google Drive ограничил запросы rclone. Подождите минуту и повторите.")
+        reason = "Проверьте вход, доступ и соединение."
+        if b"rejected" in p.stderr or b"cannot lock ref" in p.stderr:
+            reason = "Другой ПК уже изменил состояние. Обновите статус."
+        if desc == "Google Drive" and p.returncode in (3, 4):
+            raise FileNotFoundError("Google Drive пока не видит архив. Проверьте доступ к папке.")
+        raise RuntimeError(f"{desc}. {reason} Код {p.returncode}.")
+    return p.stdout.decode("utf8").strip()
+
+
+class Register:
+    def __init__(self, node, remote=REPO):
+        self.remote = remote
+        self.db = node / "state.git"
+        self.db.mkdir(parents=True, exist_ok=True)
+        if not (self.db / "HEAD").exists():
+            self.git("init", "--bare", "--quiet")
+
+    def git(self, *args, stdin=None):
+        return run(["git", *args], cwd=self.db, stdin=stdin)
+
+    def read(self):
+        found = self.git("ls-remote", self.remote, REF)
+        if not found:
+            return None, {"version": 0, "owner": None, "snapshot": None}
+        self.git("fetch", "--no-tags", "--quiet", self.remote, REF)
+        rev = self.git("rev-parse", "FETCH_HEAD")
+        return rev, json.loads(self.git("show", rev + ":world.json"))
+
+    def commit(self, previous, state):
+        state = {
+            **state,
+            "event": uuid.uuid4().hex,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        blob = self.git(
+            "hash-object", "-w", "--stdin", stdin=json.dumps(state, ensure_ascii=False).encode()
+        )
+        tree = self.git("mktree", stdin=f"100644 blob {blob}\tworld.json\n".encode())
+        parents = ["-p", previous] if previous else []
+        commit = self.git("commit-tree", tree, *parents, "-m", "Update PoC host and world revision")
+        # Never force. Concurrent writers create siblings, and only the first push succeeds.
+        self.git("push", "--quiet", self.remote, commit + ":" + REF)
+        return state
+
+
+class Drive:
+    def __init__(self, folder=None):
+        self.folder = folder or json.loads((files.ROOT / "poc.json").read_text("utf8"))["folder"]
+        if not re.fullmatch("[a-zA-Z0-9_-]{10,150}", self.folder):
+            raise ValueError("Не настроена папка Google Drive.")
+
+    def rc(self, *args):
+        if not CFG.exists():
+            raise RuntimeError("Подключите Google Drive на этом компьютере.")
+        if not RCLONE.exists():
+            raise RuntimeError("Установите rclone с помощью python setup_poc.py.")
+        for delay in (6, 15, 30, 45, None):
+            try:
+                return run(
+                    [
+                        RCLONE,
+                        "--config",
+                        CFG,
+                        "--drive-root-folder-id",
+                        self.folder,
+                        "--retries",
+                        "1",
+                        "--low-level-retries",
+                        "3",
+                        "--log-level",
+                        "ERROR",
+                        *args,
+                    ],
+                    timeout=600,
+                    desc="Google Drive",
+                )
+            except (BlockingIOError, FileNotFoundError):
+                if delay is None:
+                    raise
+                time.sleep(delay)
+
+    def check(self):
+        self.rc("lsf", "friends:", "--max-depth", "1")
+
+    def upload(self, source, name):
+        self.rc("copyto", "--immutable", source, "friends:" + name)
+
+    def download(self, name, target):
+        self.rc("copyto", "friends:" + name, target)
+
+
+def include(path):
+    return (path.startswith("world/") and not path.endswith("session.lock")) or path in (
+        "whitelist.json",
+        "config/forge-common.toml",
+        "config/fml.toml",
+    )
+
+
+def snapshot(server, archive):
+    if not (server / "world/level.dat").is_file():
+        raise ValueError("Тестовый мир ещё не сохранён.")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
+        for folder in ("world", "config"):
+            source = server / folder
+            if source.is_symlink() or source.is_junction():
+                raise ValueError("Папка мира не может быть ссылкой.")
+            for p in files.safe_files(source):
+                name = p.relative_to(server).as_posix()
+                if include(name):
+                    z.write(p, name)
+        z.write(server / "whitelist.json", "whitelist.json")
+
+
+def unpack(archive, staging):
+    with zipfile.ZipFile(archive) as z:
+        if sum(f.file_size for f in z.infolist()) > LIMIT or len(z.infolist()) > 50000:
+            raise ValueError("Превышен лимит PoC для распакованного мира.")
+        for f in z.infolist():
+            parts = f.filename.split("/")
+            if (
+                not include(f.filename)
+                or "\\" in f.filename
+                or ":" in f.filename
+                or any(
+                    s in ("", ".", "..") or s.endswith((" ", ".")) or os.path.isreserved(s) for s in parts
+                )
+                or f.is_dir()
+                or (f.external_attr >> 16) & 0o170000 == 0o120000
+            ):
+                raise ValueError("Недопустимый путь в архиве.")
+            out = staging.joinpath(*parts)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(f) as src, out.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+    if not (staging / "world/level.dat").is_file() or not (staging / "whitelist.json").is_file():
+        raise ValueError("Неполная копия мира.")
+
+
+def mods(server):
+    return {f.name: digest(f) for f in sorted((server / "mods").glob("*.jar"))}
+
+
+class Session:
+    def __init__(self, node=DATA, remote=REPO, drive=None):
+        self.node = node
+        self.server = node / "server"
+        self.git = Register(node, remote)
+        self.drive = drive or Drive()
+        self.ticket = node / "ticket.json"
+        self.saves = node / "snapshots"
+        self.saves.mkdir(exist_ok=True)
+
+    def owned(self, state):
+        return (
+            bool(state.get("owner"))
+            and self.ticket.exists()
+            and json.loads(self.ticket.read_text("utf8"))["id"] == state["owner"]["id"]
+        )
+
+    def status(self):
+        rev, state = self.git.read()
+        if self.ticket.exists() and not self.owned(state):
+            self.ticket.rename(self.node / ("previous-" + uuid.uuid4().hex + ".json"))
+        return state
+
+    def take(self, name):
+        if not re.fullmatch("[A-Za-z0-9_-]{2,24}", name):
+            raise ValueError("Укажите имя хоста из 2–24 латинских букв, цифр, _ или -.")
+        rev, s = self.git.read()
+        if s["owner"]:
+            raise RuntimeError("Мир занят. Хост — " + s["owner"]["name"])
+        if not s["snapshot"]:
+            self.drive.check()
+        if s.get("mods") is not None and s["mods"] != mods(self.server):
+            raise RuntimeError("Отличаются серверные моды. Сверьте версии .jar перед запуском.")
+        owner = {"name": name, "id": uuid.uuid4().hex}
+        write_json(self.ticket, {**owner, "stage": "loading"})
+        s = self.git.commit(rev, {**s, "owner": owner, "address": None})
+        try:
+            if s["snapshot"]:
+                self.restore(s)
+            elif (self.server / "world").exists():
+                raise RuntimeError("В папке PoC уже есть локальный мир. Сохраните его отдельно.")
+            write_json(self.ticket, {**owner, "stage": "ready"})
+        except Exception:
+            self.release()
+            raise
+        return s
+
+    def restore(self, s):
+        file = s["snapshot"]
+        if not re.fullmatch(r"world-[0-9a-f]{32}\.zip", file):
+            raise ValueError("Неизвестный формат имени архива.")
+        with tempfile.TemporaryDirectory(dir=self.node) as tmp:
+            src = Path(tmp) / "download.zip"
+            self.drive.download(file, src)
+            if digest(src) != s["sha256"]:
+                raise ValueError("Контрольная сумма не совпала. Локальный мир сохранён.")
+            staged = Path(tmp) / "staged"
+            unpack(src, staged)
+            # Never replace the main server. Retain the previous PoC copy for recovery.
+            prev = self.node / "history" / uuid.uuid4().hex
+            for name in ["world", "whitelist.json", "config/forge-common.toml", "config/fml.toml"]:
+                new = staged / name
+                if new.exists():
+                    old = self.server / name
+                    if old.exists():
+                        (prev / name).parent.mkdir(parents=True, exist_ok=True)
+                        old.rename(prev / name)
+                    new.rename(old)
+
+    def current(self):
+        rev, s = self.git.read()
+        if not self.owned(s):
+            raise RuntimeError("У этого ПК нет права записи текущего сеанса. Локальная копия сохранена.")
+        return rev, s
+
+    def announce(self, address):
+        if not re.fullmatch(r"[a-z0-9.-]+\.e4mc\.link", address):
+            raise ValueError("Некорректный адрес e4mc.")
+        rev, s = self.current()
+        return self.git.commit(rev, {**s, "address": address})
+
+    def release(self):
+        rev, s = self.current()
+        updated = self.git.commit(rev, {**s, "owner": None, "address": None})
+        self.ticket.unlink(missing_ok=True)
+        return updated
+
+    def publish(self):
+        rev, s = self.current()
+        if json.loads(self.ticket.read_text("utf8"))["stage"] != "ready":
+            raise RuntimeError("Загрузка прервалась. Освободите сеанс без публикации.")
+        name = "world-" + uuid.uuid4().hex + ".zip"
+        archive = self.saves / name
+        snapshot(self.server, archive)
+        with zipfile.ZipFile(archive) as z:
+            if sum(f.file_size for f in z.infolist()) > LIMIT or len(z.infolist()) > 50000:
+                raise ValueError("Мир превысил лимит PoC. Архив оставлен на ПК.")
+        if s.get("mods") is not None and s["mods"] != mods(self.server):
+            raise RuntimeError("Восстановите прежний набор .jar для передачи этого мира.")
+        sha = digest(archive)
+        self.drive.upload(archive, name)
+        with tempfile.TemporaryDirectory(dir=self.node) as tmp:
+            check = Path(tmp) / name
+            self.drive.download(name, check)
+            if digest(check) != sha:
+                raise ValueError("Проверка загрузки не прошла. Повторите отправку.")
+        updated = self.git.commit(
+            rev,
+            {
+                "version": s["version"] + 1,
+                "owner": None,
+                "address": None,
+                "snapshot": name,
+                "sha256": sha,
+                "mods": mods(self.server),
+                "by": s["owner"]["name"],
+            },
+        )
+        self.ticket.unlink(missing_ok=True)
+        return updated
+
+
+PORT = 25566
+
+
+def prepare(node):
+    """Provision a separate Forge instance. No reads from the live world."""
+    server = node / "server"
+    if "eula=true" not in (files.SERVER / "eula.txt").read_text("utf8").splitlines():
+        raise ValueError("Сначала подтвердите EULA Minecraft при установке Forge.")
+    server.mkdir(parents=True, exist_ok=True)
+    if not (server / "libraries").exists():
+        with tempfile.TemporaryDirectory(dir=node) as temp:
+            libraries = Path(temp) / "libraries"
+            shutil.copytree(files.SERVER / "libraries", libraries)
+            libraries.rename(server / "libraries")
+    (server / "mods").mkdir(exist_ok=True)
+    (server / "config/e4mc").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(files.SERVER / "mods" / files.RELAY, server / "mods" / files.RELAY)
+    shutil.copyfile(files.ROOT / "e4mc-poc.toml", server / "config/e4mc/e4mc.toml")
+    (server / "eula.txt").write_text("eula=true\n", "ascii")
+    (server / "user_jvm_args.txt").write_text(
+        "-Xms1G\n-Xmx4G\n-Dfile.encoding=UTF-8\n-Djava.net.preferIPv4Stack=true\n", "ascii"
+    )
+    if not (server / "whitelist.json").exists():
+        write_json(server / "whitelist.json", [files.offline_profile("Vlad")])
+    (server / "server.properties").write_text(
+        f"server-ip=127.0.0.1\nserver-port={PORT}\nlevel-name=world\nonline-mode=false\nenforce-secure-profile=false\n"
+        "white-list=true\nenforce-whitelist=true\nenable-rcon=false\nenable-query=false\nmax-players=10\n"
+        "view-distance=8\nsimulation-distance=5\nhide-online-players=true\nmotd=Friends - Cloud PoC\n",
+        "ascii",
+    )
+    return server
