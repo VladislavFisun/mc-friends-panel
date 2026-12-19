@@ -18,6 +18,48 @@ class PanelTests(unittest.TestCase):
         self.addCleanup(w.hide)
         return w
 
+    def test_brand_and_markdown_help(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        w = self.make_panel()
+        self.assertEqual(w.windowTitle(), "F.K.A.E")
+        self.assertEqual(w.brand.text(), w.windowTitle())
+        self.assertTrue(
+            {16, 32, 256}.issubset({size.width() for size in w.windowIcon().availableSizes()})
+        )
+        w.tabs.button(6).click()
+        g = w.guide
+        self.assertEqual(g.menu.count(), 8)
+        self.assertEqual(g.title.text(), "Первый запуск")
+        self.assertNotIn("**", g.reader.toPlainText())
+        with patch("panel.QApplication.clipboard") as clipboard:
+            g.copy.click()
+            clipboard.return_value.setText.assert_called_with("127.0.0.1:25565")
+            g.search.setText("25566")
+            self.assertEqual(g.title.text(), "Облачный мир")
+            self.assertTrue(g.reader.extraSelections())
+            g.copy.click()
+            clipboard.return_value.setText.assert_called_with("127.0.0.1:25566")
+            g.next.click()
+            self.assertEqual(g.title.text(), "Решение проблем")
+            g.prev.click()
+            self.assertEqual(g.title.text(), "Облачный мир")
+        g.search.setText("отсутствующая фраза")
+        self.assertEqual(g.menu.count(), 0)
+        self.assertTrue(g.copy.isHidden())
+        g.search.clear()
+        with TemporaryDirectory() as temp, patch("guide.SOURCE", Path(temp) / "guide.md") as source:
+            g.load()
+            self.assertIn("недоступна", g.title.text())
+            source.write_text("## Пример\n**Тест**", encoding="utf8")
+            w.navigate(6)
+            self.assertEqual(g.menu.count(), 1)
+            self.assertEqual(g.reader.toPlainText(), "Тест")
+            with patch("guide.subprocess.Popen") as editor:
+                g.open_source()
+                editor.assert_called_once_with(["notepad.exe", str(source)])
+
     def test_training_is_isolated(self):
         with (
             patch("panel.files.launch") as launch,

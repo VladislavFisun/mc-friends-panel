@@ -1,3 +1,4 @@
+import ctypes
 import json
 import msvcrt
 import os
@@ -13,11 +14,11 @@ import mc_status
 
 sys.path.insert(0, str(files.ROOT / "tools/qt"))
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QListWidgetItem, QMessageBox, QWidget
 
 from lesson import Training
-from ui import Interface
+from ui import APP_ICON, APP_NAME, Interface
 
 VERSION = "Minecraft Java 1.20.1 · Forge 47.4.32"
 LOCAL = "127.0.0.1:25565"
@@ -73,9 +74,6 @@ class Panel(QWidget, Interface, Training):
         )
         self.tour.show()
 
-    def help(self):
-        os.startfile(files.ROOT / "СТАРТ.txt")
-
     def folder(self, name):
         os.startfile(
             {
@@ -104,6 +102,8 @@ class Panel(QWidget, Interface, Training):
             self.reload_archives()
         elif i == 5 and not self.busy:
             self.cloud.history.load()
+        elif i == 6:
+            self.guide.load()
         self.reset_feedback()
         if self.demo:
             self.mark_goal()
@@ -692,20 +692,26 @@ def handle_exception(exc_type, value, tb):
 
 
 if __name__ == "__main__":
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FKAE.Minecraft.Panel")
     app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setWindowIcon(QIcon(APP_ICON))
     app.setStyle("Fusion")
     sys.excepthook = handle_exception
     lock = (files.ROOT / "panel.lock").open("a+b")
     try:
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
-        QMessageBox.information(None, "Сервер друзей", "Панель уже открыта. Найдите её на панели задач.")
+        QMessageBox.information(None, APP_NAME, "Панель уже открыта. Найдите её на панели задач.")
     else:
         panel = Panel()
         if "--cloud" in sys.argv:
             panel.navigate(4)
         elif "--versions" in sys.argv:
             panel.navigate(5)
+        elif "--help" in sys.argv:
+            panel.navigate(6)
         panel.show()
         if "--start" in sys.argv:
             QTimer.singleShot(300, panel.start)

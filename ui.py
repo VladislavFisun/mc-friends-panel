@@ -1,4 +1,5 @@
 from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -16,8 +17,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import files
 from scenery import Banner
-from symbols_ui import block, icon
+from symbols_ui import icon
+
+APP_NAME = "F.K.A.E"
+APP_ICON = str(files.ROOT / "assets/fkae.ico")
 
 STYLE = """
 QWidget {font:14px "Segoe UI";color:#e7e7ed;background:transparent;}
@@ -26,7 +31,7 @@ QFrame#rail {background:#101012;border-right:1px solid #27272c}
 QFrame#topbar {background:#141417;border-bottom:1px solid #2a2a2e}
 QFrame#card {background:#19191d;border:1px solid #2b2b31;border-radius:10px}
 QFrame#tour {background:#20202c;border:1px solid #494566;border-radius:8px}
-QLabel#brand {font-size:15px;font-weight:650}
+QLabel#brand {font-size:18px;font-weight:700;letter-spacing:1px}
 QLabel#hero {font-size:29px;font-weight:650;color:#fff;letter-spacing:-.7px}
 QLabel#title {font-size:18px;font-weight:600;letter-spacing:-.3px}
 QLabel#sub {font-size:14px;font-weight:600}
@@ -173,8 +178,8 @@ class Interface:
 
     def setup(self):
         self.setObjectName("root")
-        self.setWindowIcon(block())
-        self.setWindowTitle("Обучение  /  Сервер друзей" if self.demo else "Minecraft  /  Сервер друзей")
+        self.setWindowIcon(QIcon(APP_ICON))
+        self.setWindowTitle(APP_NAME + ("  /  Обучение" if self.demo else ""))
         self.setMinimumSize(820, 540)
         screen = self.screen().availableGeometry()
         self.resize(min(1190, screen.width() - 48), min(865 if self.demo else 790, screen.height() - 64))
@@ -187,8 +192,8 @@ class Interface:
         tabs = box(self.rail, pad=12, gap=3)
         brand = row(tabs, 8)
         brand.setContentsMargins(6, 5, 0, 14)
-        label(brand).setPixmap(block().pixmap(32, 32))
-        self.brand = label(brand, "Сервер друзей", "brand", 1)
+        label(brand).setPixmap(self.windowIcon().pixmap(32, 32))
+        self.brand = label(brand, APP_NAME, "brand", 1)
         self.sections = []
         self.page_names = []
         base = box(gap=0)
@@ -218,6 +223,7 @@ class Interface:
         ]
         if not self.demo:
             pages.append(("Облако", self.cloud_page))
+            pages.append(("Справка", self.guide_page))
         for i, (name, _) in enumerate(pages):
             if i in (0, 3):
                 tabs.addSpacing(10)
@@ -225,7 +231,9 @@ class Interface:
                     label(tabs, "Управление" if i == 0 else "Данные и сеансы", "section")
                 )
                 tabs.addSpacing(4)
-            key = ("home", "people", "cube", "archive", "term", "cloud")[i]
+            if i == 6:
+                tabs.addStretch()
+            key = ("home", "people", "cube", "archive", "term", "cloud", "book")[i]
             b = QPushButton(icon(key), "  " + name)
             self.page_names.append(name)
             b.setObjectName("tab")
@@ -236,17 +244,13 @@ class Interface:
             tabs.addWidget(b)
             self.tabs.addButton(b, i)
             self.nav_names.append((b, name))
-        tabs.addStretch()
         self.tabs.idClicked.connect(self.navigate)
         if not self.demo:
-            for title, key, fn in [
-                ("Обучение   F1", "learn", self.learn),
-                ("Справка", "book", self.help),
-            ]:
-                link = self.btn(tabs, "  " + title, fn, "railLink")
-                link.setIcon(icon(key))
-                link.setToolTip(title)
-                self.nav_names.append((link, title))
+            title = "Обучение   F1"
+            link = self.btn(tabs, "  " + title, self.learn, "railLink")
+            link.setIcon(icon("learn"))
+            link.setToolTip(title)
+            self.nav_names.append((link, title))
             tabs.addSpacing(8)
             self.version = self.btn(tabs, "  Forge  1.20.1", self.copy_version, "railLink")
             self.version.setIcon(icon("copy"))
@@ -254,6 +258,7 @@ class Interface:
             self.version.setAccessibleName("Скопировать версию")
             self.nav_names.append((self.version, "Forge  1.20.1"))
         else:
+            tabs.addStretch()
             label(head, "Учебный режим", "ok")
         self.adjust_sidebar()
         self.lesson_controls = []
@@ -304,6 +309,11 @@ class Interface:
             link.setText("  " + name if expand else "")
             link.setIconSize(QSize(18, 18))
         self.collapse.setVisible(self.width() >= 1010)
+
+    def guide_page(self, area):
+        from guide import Guide
+
+        self.guide = Guide(self, area)
 
     def cloud_page(self, area):
         from cloud_tab import CloudTab
