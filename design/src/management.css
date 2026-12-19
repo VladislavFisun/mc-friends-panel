@@ -379,22 +379,27 @@
   border-bottom: 1px solid var(--line);
   margin-bottom: 16px;
 }
+.world-picker .thumb {
+  width: 94px;
+  height: 66px;
+}
+.world-picker .grow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
 .world-picker label {
   color: var(--muted);
   font-size: 12px;
+  font-weight: 525;
 }
-.world-picker select {
-  display: block;
-  border: none;
-  outline-offset: 3px;
-  color: var(--ink);
-  background: var(--paper);
-  cursor: pointer;
-  font: inherit;
-  font-size: 18px;
-  font-weight: 635;
-  margin-left: -4px;
-  max-width: 100%;
+.admin-body .world-picker .grow small {
+  margin: 0;
+  line-height: 1.35;
+}
+.world-picker .text-field {
+  font-size: 15px;
+  font-weight: 600;
 }
 .share-steps {
   display: grid;

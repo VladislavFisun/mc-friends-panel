@@ -15,6 +15,8 @@ let bridge,
   source = "",
   grid = true;
 const send = (op, data = {}) => bridge.command(JSON.stringify({ op, ...data }));
+// Keep a long selected name separate from the arrow so only the text is truncated.
+const selectLabel = '<button type="button"><selectedcontent></selectedcontent></button>';
 const vis = { hidden: "Скрыт", invite: "По приглашению", friends: "Только друзья", public: "Открытый" };
 const statuses = {
   pending: "Ожидает ответа",
@@ -371,6 +373,7 @@ function sessionStatus() {
     box.innerHTML = content;
   }
 }
+let lastPageHTML;
 function render(animate = false) {
   const input = document.activeElement,
     focusId = input?.id,
@@ -383,19 +386,26 @@ function render(animate = false) {
   rail();
   sidebar();
   sessionStatus();
+  $("#rail nav").scrollTop = navScroll;
+  $(".f-scroll").scrollTop = friendScroll;
   const previousLog = $("#server-log"),
     logPos =
       previousLog && previousLog.scrollHeight - previousLog.clientHeight - previousLog.scrollTop > 20
         ? previousLog.scrollTop
         : null;
   const keep = page === "manage" && !animate;
+  const html = page === "home" ? dashboard() : section();
+  // Background network updates must not dismiss a picker or steal keyboard focus.
+  if (keep && html === lastPageHTML && (input?.matches("#page select") || $("#page select:is(:open)")))
+    return;
+  lastPageHTML = page === "manage" ? html : null;
   const inputs = keep
     ? $$("#page input[id], #page select[id]").map((el) => [
         el.id,
         el.type === "checkbox" ? el.checked : el.value,
       ])
     : [];
-  $("#page").innerHTML = page === "home" ? dashboard() : section();
+  $("#page").innerHTML = html;
   if (keep)
     for (const [id, val] of inputs) {
       const field = $("#" + id);
@@ -406,8 +416,6 @@ function render(animate = false) {
     }
   if ($("#server-log")) $("#server-log").scrollTop = logPos ?? $("#server-log").scrollHeight;
   $("#stage").scrollTop = animate ? 0 : scroll;
-  $("#rail nav").scrollTop = navScroll;
-  $(".f-scroll").scrollTop = friendScroll;
   if (animate) animatePage();
   if (
     ["msg", "filter", "player-name", "host-name", "server-command", "help-search", "mod-search"].includes(
@@ -628,7 +636,7 @@ function launch(id) {
       "Сервер останется скрытым в каталоге, пока вы сами не измените видимость.",
     ) +
       (packs().length
-        ? `<label class="caption">После запуска сервера<select id="game-profile">
+        ? `<label class="caption">После запуска сервера<select id="game-profile">${selectLabel}
         <option value="">Только сервер</option>
         ${packs()
           .map(
@@ -673,7 +681,7 @@ function wizard(mode, id = state.active, packId = "") {
       ) +
       (mode === "edit"
         ? ""
-        : `<label class="caption">${mode === "clone" ? "Сессия на этом ПК" : "Сборка"}<select id="source">${
+        : `<label class="caption">${mode === "clone" ? "Сессия на этом ПК" : "Сборка"}<select id="source">${selectLabel}${
             mode === "new" && packs().length
               ? '<optgroup label="Мои сборки">' +
                 packs()
@@ -979,6 +987,7 @@ document.addEventListener("submit", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if ($("select:is(:open)")) return;
     if ($("#cover-removal")) return cancelCoverRemoval();
     closeModal();
     document.body.classList.remove("show-nav", "show-friends");

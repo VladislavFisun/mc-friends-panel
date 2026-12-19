@@ -351,7 +351,7 @@ ${m.server.length || m.locked ? "" : note("Здесь появятся доба�
       pathButtons() +
       `<div class="section-title"><div class="grow"><h2>Профиль Forge</h2><small>${esc(m.profile)}</small></div>${toolBtn("choose", "Выбрать папку", "folder")}</div>` +
       (m.profiles.length
-        ? `<div class="command-form"><select id="forge-profile" class="text-field">${m.profiles.map((v, i) => `<option value="${i}" ${m.profile.endsWith("\\" + v) || m.profile.endsWith("/" + v) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>${toolBtn("profile", "Использовать")}${btn("addProfile", "Добавить сборку", "soft small")}</div>`
+        ? `<div class="command-form"><select id="forge-profile" class="text-field">${selectLabel}${m.profiles.map((v, i) => `<option value="${i}" ${m.profile.endsWith("\\" + v) || m.profile.endsWith("/" + v) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>${toolBtn("profile", "Использовать")}${btn("addProfile", "Добавить сборку", "soft small")}</div>`
         : note("В выбранной папке versions не найдены профили с папкой mods.")) +
       `<div class="action-row">${toolBtn("personal", "Личный мод", "plus")}${toolBtn("openLocal", "Папка mods", "folder")}${toolBtn("sync", "Обновить общие моды", "refresh-cw")}</div>` +
       m.local
@@ -360,7 +360,7 @@ ${m.server.length || m.locked ? "" : note("Здесь появятся доба�
             `<div class="setting-row">${ic("package", 16)}<span class="grow">${esc(item.label)}</span>${item.personal ? btn("toggleLocal:" + i, item.label.endsWith(".disabled") ? "Включить" : "Выключить", "soft small") : ""}</div>`,
         )
         .join("") +
-      `<div class="command-form"><b>Шейдеры</b><select class="text-field" id="shader">${m.shaders.map((s, i) => `<option value="${i}" ${i === m.shader ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>${toolBtn("shader", "Применить")}</div>` +
+      `<div class="command-form"><b>Шейдеры</b><select class="text-field" id="shader">${selectLabel}${m.shaders.map((s, i) => `<option value="${i}" ${i === m.shader ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>${toolBtn("shader", "Применить")}</div>` +
       note("Перед изменениями закройте Minecraft. Шейдеры и личные моды остаются на этом ПК.")
     );
   return (
@@ -429,7 +429,7 @@ function helpHits(m) {
     .filter((a) => matches(a.title + " " + a.text, helpQuery));
   if (!options.length) return empty("Нет совпадений");
   const active = options.find((a) => a.i === selectedArticle) || options[0];
-  return `<select class="text-field" id="help-section">${options.map((a) => `<option value="${a.i}" ${a === active ? "selected" : ""}>${esc(a.title)}</option>`).join("")}</select><article class="guide-copy">${esc(
+  return `<select class="text-field" id="help-section">${selectLabel}${options.map((a) => `<option value="${a.i}" ${a === active ? "selected" : ""}>${esc(a.title)}</option>`).join("")}</select><article class="guide-copy">${esc(
     active.text.trim(),
   )
     .replace(/^### (.+)$/gm, "<h3>$1</h3>")

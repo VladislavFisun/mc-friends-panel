@@ -12,7 +12,7 @@ const packPicker = () => {
     <div class="context-heading">${ic("layers", 18)}<h2 class="grow">Сборка Minecraft</h2>${btn("addPack", ic("plus", 15) + "Добавить сборку", selected ? "soft small" : "primary small")}</div>
     ${
       selected
-        ? `<select id="active-pack" class="text-field" aria-label="Выберите сборку">${packs()
+        ? `<select id="active-pack" class="text-field" aria-label="Выберите сборку">${selectLabel}${packs()
             .map(
               (p) =>
                 `<option value="${p.id}" ${p.id === selected.id ? "selected" : ""}>${esc(p.title)}${packs().some((other) => other.id !== p.id && other.title === p.title) ? " · " + esc(p.path) : ""}</option>`,
@@ -29,7 +29,8 @@ function worldPicker() {
   const w = local();
   return `<div class="world-picker">${desktopArt(w, "thumb")}
   <div class="grow"><label for="active-world">${state.cloud ? "Общий мир" : "Выбранный мир"}</label>
-  <select id="active-world" aria-label="Выберите мир" ${state.running || state.cloud || state.busy ? "disabled" : ""}>
+  <select id="active-world" class="text-field" aria-label="Выберите мир" ${state.running || state.cloud || state.busy ? "disabled" : ""}>
+  ${selectLabel}
   ${state.worlds.map((v) => `<option value="${v.id}" ${v.id === w.id ? "selected" : ""}>${esc(v.title)}</option>`).join("")}</select>
   <small>${summary(w)} · ${live()}</small></div>
   ${btn((state.running ? "world:" : "launch:") + w.id, state.running ? "Управлять" : play + "Запустить", "soft small")}</div>`;

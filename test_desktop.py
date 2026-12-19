@@ -511,6 +511,24 @@ class DesktopTests(unittest.TestCase):
                         self.js("$('#active-world').selectedOptions[0].textContent"),
                         "Test",
                     )
+                    self.assertTrue(
+                        self.js("""(() => {
+                            const picker = $('#active-world');
+                            const rect = el => el.getBoundingClientRect();
+                            const box = rect(picker);
+                            return box.top - rect($('.world-picker label')).bottom >= 4
+                                && rect($('.world-picker small')).top - box.bottom >= 4
+                                && box.width > rect($('.world-picker .grow')).width - 1;
+                        })()""")
+                    )
+                    self.assertTrue(
+                        self.js("""(() => {
+                            const picker = $('#active-world');
+                            picker.focus();
+                            render();
+                            return picker === $('#active-world') && document.activeElement === picker;
+                        })()""")
+                    )
                     self.assertEqual(self.js("$('#active-pack').value"), b)
                     self.js(
                         f"$('#active-pack').value='{a}';$('#active-pack').dispatchEvent(new Event('change',{{bubbles:true}}))"

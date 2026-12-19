@@ -52,6 +52,120 @@
 .option:hover {
   background: var(--rail);
 }
+/* The bundled Qt WebEngine can theme the native picker in the top layer. */
+select:not(:disabled) {
+  cursor: pointer;
+}
+select:disabled {
+  cursor: default;
+}
+@supports (appearance: base-select) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+  select {
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+    transition:
+      border-color 0.16s,
+      box-shadow 0.16s;
+  }
+  select > button {
+    display: contents;
+    font: inherit;
+  }
+  select selectedcontent {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  select::picker-icon {
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin: -3px 4px 0;
+    border: solid var(--sub);
+    border-width: 0 1.6px 1.6px 0;
+    transform: rotate(45deg);
+    transition: transform 0.18s var(--ease);
+  }
+  select:open::picker-icon {
+    transform: translateY(3px) rotate(225deg);
+  }
+  #page select:enabled:hover,
+  #overlay select:enabled:hover {
+    border-color: var(--muted);
+  }
+  #page select:is(:focus-visible, :open),
+  #overlay select:is(:focus-visible, :open) {
+    outline: none;
+    border-color: var(--forest);
+    box-shadow: 0 0 0 3px var(--shine);
+  }
+  select::picker(select) {
+    width: anchor-size(width);
+    position-try-order: normal;
+    max-height: min(320px, 42vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin-block: 5px;
+    padding: 5px;
+    background: var(--paper);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow:
+      0 10px 26px #101a1421,
+      0 2px 6px #101a140d;
+    color: var(--ink);
+    font:
+      500 14px/1.4 Inter,
+      "Segoe UI",
+      sans-serif;
+  }
+  select option {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 7px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  select option::checkmark {
+    display: none;
+  }
+  select option:checked {
+    background: var(--active);
+    color: var(--forest);
+    font-weight: 600;
+  }
+  select option:checked::after {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 11px;
+    margin: -3px 4px 0 auto;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  select option:not(:checked):is(:hover, :focus-visible) {
+    background: var(--hover);
+  }
+  select option:focus-visible {
+    outline: 1px solid var(--forest);
+    outline-offset: -1px;
+  }
+}
 .live.muted-dot {
   background: var(--muted);
   box-shadow: none;
