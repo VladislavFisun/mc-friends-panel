@@ -1,4 +1,4 @@
-"""Tie one optional local Minecraft launch to a specific Forge server process."""
+"""Tie one optional local Minecraft launch to a specific Minecraft server process."""
 
 import json
 import re
@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 import files
 import game_client
+import mc_runtime as mc
 from tox_social import check
 
 
@@ -30,7 +31,7 @@ class ClientSession(QObject):
         self.phase = ""
         self.detail = ""
         self.error = ""
-        self.loading = "Запускаем Forge"
+        self.loading = "Запускаем сервер"
 
     def snapshot(self):
         if (
@@ -62,6 +63,8 @@ class ClientSession(QObject):
                 lib.save(gameProfiles={**lib.prefs["gameProfiles"], key: ""})
             return True
         profile = lib.pack(client)
+        runtime = mc.server(server)
+        runtime.match(mc.detect(profile, legacy=False))
         player = files.offline_profile(data["nick"])
         props = files.settings(server)
         check(
@@ -79,7 +82,7 @@ class ClientSession(QObject):
             gameProfiles={**lib.prefs["gameProfiles"], key: client},
             gameNick=player["name"],
         )
-        self.target = profile, player["name"]
+        self.target = profile, player["name"], f"127.0.0.1:{files.local_port(props)}", runtime
         self.detail = profile.name
         self.phase = "waiting"
         return True
@@ -94,11 +97,11 @@ class ClientSession(QObject):
             elif "Starting minecraft server version" in line:
                 self.loading = "Запускаем сервер Minecraft"
             elif "ModLauncher" in line:
-                self.loading = "Загружаем моды Forge"
+                self.loading = "Загружаем моды"
         if (
             self.phase == "launching"
             and self.target
-            and f"]: {self.target[1]} joined the game" in line
+            and re.search(r"\]: (?:System chat: )?" + re.escape(self.target[1]) + r" joined the game\s*$", line)
         ):
             self.phase = "joined"
             self.ui.notice.emit("Вы вошли на сервер.")
@@ -143,7 +146,7 @@ class ClientSession(QObject):
                 raise result
             check(
                 not self.process or self.process.poll() is not None,
-                "Minecraft уже запущен. Войдите по адресу 127.0.0.1:25565.",
+                f"Minecraft уже запущен. Войдите по адресу {self.target[2]}.",
             )
             log = self.ui.library.home / "client.log"
             self.process = game_client.launch(self.target[0], result, log)
@@ -156,5 +159,5 @@ class ClientSession(QObject):
     def timeout(self, serial):
         if self.serial == serial and self.phase == "launching":
             self.fail(
-                "Вход пока не подтверждён. Проверьте окно Minecraft и адрес 127.0.0.1:25565."
+                f"Вход пока не подтверждён. Проверьте окно Minecraft и адрес {self.target[2]}."
             )

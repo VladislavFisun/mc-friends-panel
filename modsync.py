@@ -65,7 +65,7 @@ def sha(path):
 def filename(name):
     if (
         not isinstance(name, str)
-        or not re.fullmatch(r"[\w .+()[\]@-]{1,180}\.jar", name, re.I)
+        or not re.fullmatch(r"[\w .+%()[\]@-]{1,180}\.jar", name, re.I)
         or name.startswith((".", " "))
         or os.path.isreserved(name)
     ):
@@ -148,10 +148,46 @@ def download(entry, path):
             f.write(chunk)
 
 
-def metadata(path):
+def json_mod(z, name, side):
+    info = z.getinfo(name)
+    if info.file_size > 1024**2:
+        raise ValueError("Слишком большое описание мода.")
+    data = json.loads(z.read(info))
+    loader = data.get("quilt_loader", data)
+    env = data.get("environment", data.get("minecraft", {}).get("environment", "*"))
+    if side and env in ("client", "server") and env.upper() != side:
+        raise ValueError(f"Мод только для {env}.")
+    ids = {loader["id"]: loader["version"]}
+    for alias in loader.get("provides", []):
+        if isinstance(alias, dict):
+            ids[alias["id"]] = alias.get("version", loader["version"])
+        else:
+            ids[alias] = loader["version"]
+    needs = loader.get("depends", {})
+    if isinstance(needs, list):
+        needs = {d if isinstance(d, str) else d["id"]: "*" if isinstance(d, str) else d.get("versions", "*")
+                 for d in needs if isinstance(d, str) or isinstance(d, dict) and "id" in d and "unless" not in d}
+    return ids, [{"modId": key, "predicate": version} for key, version in needs.items()]
+
+
+def metadata(path, runtime=None, side=None):
     try:
         with zipfile.ZipFile(path) as z:
-            info = z.getinfo("META-INF/mods.toml")
+            formats = {
+                "Forge": ["META-INF/mods.toml"],
+                "NeoForge": ["META-INF/neoforge.mods.toml"] + (
+                    ["META-INF/mods.toml"] if runtime and runtime.game.startswith("1.20.") else []),
+                "Fabric": ["fabric.mod.json"],
+                "Quilt": ["quilt.mod.json", "fabric.mod.json"],
+                "Vanilla": [],
+            }
+            names = formats[runtime.loader] if runtime else sum(formats.values(), [])
+            name = next((name for name in names if name in z.namelist()), None)
+            if not name:
+                raise ValueError("Нет описания мода для выбранного загрузчика.")
+            if name.endswith(".json"):
+                return json_mod(z, name, side)
+            info = z.getinfo(name)
             if info.file_size > 1024 * 1024:
                 raise ValueError("Слишком большой mods.toml.")
             meta = tomllib.loads(z.read(info).decode("utf-8-sig"))
@@ -168,34 +204,49 @@ def metadata(path):
                 for alias in m.get("provides", []):
                     ids.setdefault(alias, ids[m["modId"]])
             return ids, [
-                d for group in meta.get("dependencies", {}).values() for d in group if d.get("mandatory")
+                d for group in meta.get("dependencies", {}).values() for d in group if d.get("mandatory") or d.get("type") == "required"
             ]
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, zipfile.BadZipFile) as exc:
-        raise ValueError(f"{path.name} — не удалось прочитать данные мода Forge.") from exc
+        kind = runtime.loader if runtime else "Minecraft"
+        raise ValueError(f"{path.name} — не удалось прочитать данные мода {kind}. {exc}") from exc
 
 
-def bundled_mods(path):
-    """Read declared Forge Jar-in-Jar dependencies without extracting or running them."""
+def bundled_mods(path, runtime=None, constraints=None, *, budget=None, depth=0):
+    """Read declared jar-in-jar modules without unpacking them onto disk."""
+    if budget is None:
+        budget = [32 * 1024**2, 256]
+    if depth >= 4:
+        return {}
     identifiers = {}
     try:
         with zipfile.ZipFile(path) as z:
-            index = z.getinfo("META-INF/jarjar/metadata.json")
-            if index.file_size > 1024**2:
-                return {}
-            entries = json.loads(z.read(index))["jars"]
-            budget = 32 * 1024**2
-            for entry in entries[:64]:
-                name = entry["path"]
-                if not name.startswith("META-INF/jarjar/") or not name.endswith(".jar"):
+            entries = []
+            for key in ("META-INF/jarjar/metadata.json", "fabric.mod.json", "quilt.mod.json"):
+                if key not in z.namelist() or z.getinfo(key).file_size > 1024**2:
+                    continue
+                meta = json.loads(z.read(key))
+                for member in meta.get("quilt_loader", meta).get("jars", []):
+                    entries.append(member if isinstance(member, str) else member.get("file", member.get("path", "")))
+            for entry in dict.fromkeys(entries[:256]):
+                name = entry
+                if not name.endswith(".jar"):
                     continue
                 info = z.getinfo(name)
-                if info.file_size > budget:
+                if info.file_size > budget[0] or budget[1] == 0:
                     continue
-                budget -= info.file_size
+                budget[0] -= info.file_size
+                budget[1] -= 1
                 nested = io.BytesIO(z.read(info))
                 nested.name = name
                 try:
-                    identifiers.update(metadata(nested)[0])
+                    ids, needs = metadata(nested, runtime)
+                    identifiers.update(ids)
+                    if constraints is not None:
+                        # Loader requirements apply even if the outer API has no dependencies.
+                        constraints.extend((path.name + " → " + name, d) for d in needs
+                                           if d["modId"] in ("quilt_loader", "fabricloader", "minecraft", "java"))
+                        identifiers.update(bundled_mods(nested, runtime, constraints,
+                                                       budget=budget, depth=depth + 1))
                 except ValueError:
                     continue  # Some bundled libraries are ordinary Java archives.
     except (OSError, KeyError, TypeError, AttributeError, ValueError, RuntimeError, zipfile.BadZipFile):
@@ -218,12 +269,45 @@ def satisfies(version, spec):
         return True  # Nonstandard Maven qualifiers are ultimately checked by Forge.
 
 
-def inspect_mods(required, side, local=()):
+def predicate_matches(version, spec):
+    if isinstance(spec, list):
+        return any(predicate_matches(version, item) for item in spec)
+    if isinstance(spec, dict):
+        if "any" in spec:
+            return any(predicate_matches(version, item) for item in spec["any"])
+        if "all" in spec:
+            return all(predicate_matches(version, item) for item in spec["all"])
+    if not version or not isinstance(spec, str) or spec in ("", "*"):
+        return True
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+    try:
+        parts = []
+        for term in spec.split():
+            if term.startswith(("^", "~")):
+                lower = Version(term[1:])
+                major, minor = (lower.release + (0,))[:2]
+                upper = f"{major + 1}.0" if term[0] == "^" else f"{major}.{minor + 1}"
+                parts.extend([f">={lower}", f"<{upper}"])
+                continue
+            term = re.sub(r"\.[xX]$", ".*", term)
+            prefix = "=" if term.startswith("=") and not term.startswith("==") else "==" if term[0].isdigit() else ""
+            parts.append(prefix + term)
+        return SpecifierSet(",".join(parts)).contains(Version(version), prereleases=True)
+    except (InvalidSpecifier, InvalidVersion, TypeError):
+        return True  # Leave loader-specific predicates to the actual loader.
+
+
+def inspect_mods(required, side, local=(), *, runtime=None):
     required = list(required)
     versions = {"forge": FORGE, "minecraft": GAME, "java": "17"}
+    if runtime:
+        key = {"Fabric": "fabricloader", "Quilt": "quilt_loader"}.get(runtime.loader, runtime.loader.lower())
+        versions = {key: runtime.version, "minecraft": runtime.game, "java": str(runtime.java)}
+        if runtime.loader == "Quilt":
+            versions["fabricloader"] = ""
     deps = []
     for path in required:
-        ids, needs = metadata(path)
+        ids, needs = metadata(path, runtime, side)
         dup = set(ids) & versions.keys()
         if dup:
             raise ValueError(f"Повтор мода {', '.join(dup)} в {path.name}.")
@@ -239,7 +323,14 @@ def inspect_mods(required, side, local=()):
             raise ValueError(
                 f"Личный мод {path.name} конфликтует со сборкой ({', '.join(overlap)}). Файл сохранён."
             )
+    if (runtime and runtime.loader == "Forge" and runtime.game == "1.20.1"
+            and versions.get("waystones") == "14.1.1" and versions.get("balm") == "7.3.44"):
+        raise ValueError("Waystones 14.1.1 несовместим с Balm 7.3.44. С этой версией Balm проверен Waystones 14.1.21.")
     bundled = None
+    if runtime and runtime.loader in ("Fabric", "Quilt"):
+        bundled = {}
+        for path in required:
+            bundled.update(bundled_mods(path, runtime, deps))
     for name, d in deps:
         if d.get("side", "BOTH").upper() not in ("BOTH", side):
             continue
@@ -248,9 +339,10 @@ def inspect_mods(required, side, local=()):
         if key not in versions and bundled is None:
             bundled = {}
             for path in required:
-                bundled.update(bundled_mods(path))
+                bundled.update(bundled_mods(path, runtime))
         value = versions[key] if key in versions else bundled.get(key)
-        if value is None or not satisfies(value, spec):
+        if value is None or not satisfies(value, spec) or not predicate_matches(value, d.get("predicate")):
+            spec = d.get("predicate", spec)
             raise ValueError(f"{name} требует {key} {spec}. Проверьте версию и зависимости.")
     return versions
 

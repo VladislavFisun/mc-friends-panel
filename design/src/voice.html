@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>Голосовая комната</title>
+<style>__CSS__</style>
+</head>
+<body>
+<header>
+  <svg width="32" height="32" viewBox="0 0 32 32" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+    <path d="M4 13v6M10 8v16M16 4v24M22 10v12M28 13v6"/>
+  </svg>
+  <div><small>F.K.A.E &nbsp; / &nbsp; ГОЛОСОВАЯ КОМНАТА</small><h1 id="title"></h1></div>
+  <span id="status">Подготовка…</span>
+</header>
+<section id="lobby">
+  <div class="art"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <h2>Войти без микрофона</h2>
+  <p>В комнату могут войти все, кому хост одобрил доступ к игре. Микрофон и показ экрана включаются отдельно.</p>
+  <p id="privacy"></p>
+  <label class="contribute"><input id="contribute" type="checkbox">
+    <span>Согласен использовать процессор и исходящий трафик моего ПК для пересылки видео участникам этой комнаты. Только до выхода из звонка.</span>
+  </label>
+  <button id="join" disabled>Войти в комнату</button>
+</section>
+<main hidden>
+  <div id="load">Обмен видео включён</div>
+  <div id="grid"></div>
+  <p id="hint" role="status"></p>
+  <footer>
+    <button id="mic" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg><span>Включить микрофон</span></button>
+    <button id="sound" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14"/></svg><span>Звук включён</span></button>
+    <button id="share" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M7 21h10M9 10l3-3 3 3M12 7v6"/></svg><span>Показать экран</span></button>
+    <button id="leave">Выйти</button>
+  </footer>
+</main>
+<template id="tile">
+  <article>
+    <div class="portrait"></div>
+    <video muted autoplay playsinline hidden></video>
+    <canvas hidden></canvas>
+    <div class="label"><b></b><span></span></div>
+    <button class="focus" hidden>Развернуть</button>
+  </article>
+</template>
+<script>__CHANNEL__
+__RELAY__
+__JS__</script>
+</body></html>

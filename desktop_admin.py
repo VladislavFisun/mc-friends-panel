@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QFileDialog
 
 import desktop_packs
 import files
+import mc_install
+import mc_runtime as mc
 import tl_profile
 from tox_social import NICK, check, clean
 from world_history import stamp
@@ -78,8 +80,9 @@ class Management:
                     {"name": item.text(), "shared": item.checkState() == Qt.Checked}
                     for item in rows(p.jarlist)
                 ],
-                locked=files.RELAY if (files.MODS / files.RELAY).is_file() else "",
+                locked=relay.name if (relay := mc_install.relay_file(files.SERVER)) else "",
                 profile=str(m.path),
+                legacySync=mc.server(files.SERVER) == mc.DEFAULT and not p.in_cloud,
             )
             if m.tabs.currentIndex() == 1:
                 data.update(
@@ -98,7 +101,10 @@ class Management:
         elif self.index == 5:
             c = p.cloud
             h = c.history
+            runtime = getattr(c.session, "runtime", None) if c.shared else mc.DEFAULT
             data.update(
+                runtimeLabel=runtime.label if runtime else "",
+                legacyInstall=runtime == mc.DEFAULT,
                 info=c.info.text(),
                 detail=c.detail.text(),
                 message=c.message.text(),

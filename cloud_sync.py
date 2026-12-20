@@ -496,20 +496,85 @@ class Session:
 PORT = 25566
 
 
-def prepare(node, *, initial_nick="Vlad"):
-    """Provision a separate Forge instance. No reads from the live world."""
+def prepare_mods(server, runtime, required, hashes):
+    """Reuse exact files or retrieve the author's pinned artifacts from Modrinth."""
+    import modsync
+    import publish_mods
+    if not isinstance(required, dict) or len(required) > 1024:
+        raise ValueError("Проверьте список модов общего мира.")
+    current = mods(server)
+    if current == required:
+        return
+    if any(required.get(k) != v for k, v in current.items()):
+        raise ValueError("Состав серверных модов не совпадает. Существующие файлы сохранены.")
+    with tempfile.TemporaryDirectory(dir=server) as tmp:
+        stage = Path(tmp)
+        for name, sha256 in required.items():
+            name = modsync.filename(name)
+            if name in current:
+                continue
+            target = stage / name
+            for source in (files.SERVER / "mods" / name, files.ROOT / "server/mods" / name):
+                if source.is_file() and not source.is_symlink() and digest(source) == sha256:
+                    shutil.copyfile(source, target)
+                    break
+            else:
+                try:
+                    sha512 = hashes.get(name)
+                    version, _ = publish_mods.modrinth_version(sha512, runtime)
+                    remote = publish_mods.download_entry(version, sha512)
+                    modsync.download(remote, target)
+                    if modsync.sha(target) != sha512:
+                        raise ValueError("Неверная контрольная сумма.")
+                except (ValueError, OSError) as exc:
+                    raise ValueError(f"Поместите оригинал {name} в {server / 'mods'}. {exc}") from exc
+            if digest(target) != sha256:
+                raise ValueError(f"Не совпала контрольная сумма {name}.")
+        (server / "mods").mkdir(exist_ok=True)
+        for path in stage.iterdir():
+            path.rename(server / "mods" / path.name)
+    if mods(server) != required:
+        raise ValueError("Состав серверных модов не совпадает.")
+
+
+def prepare(node, *, initial_nick="Vlad", runtime=None, required=None, hashes=None):
+    """Prepare a separate installation without touching the live world."""
+    import mc_install
+    import mc_runtime as mc
     server = node / "server"
     if "eula=true" not in (files.SERVER / "eula.txt").read_text("utf8").splitlines():
         raise ValueError("Сначала подтвердите EULA Minecraft при установке Forge.")
     server.mkdir(parents=True, exist_ok=True)
-    if not (server / "libraries").exists():
+    if runtime is not None:
+        if (server / "server.properties").exists():
+            runtime.match(mc.server(server))
+        if not (server / mc_install.launcher(runtime)).is_file():
+            with tempfile.TemporaryDirectory(dir=node) as temp:
+                stage = Path(temp)
+                mc_install.provision(runtime, stage)
+                for name in (*mc_install.server_files(runtime), mc.MARKER):
+                    src, dst = stage / name, server / name
+                    if src.is_dir():
+                        shutil.copytree(src, dst, dirs_exist_ok=True)
+                    elif src.is_file():
+                        shutil.copy2(src, dst)
+        mc_install.java(runtime.java)
+        if required is not None:
+            prepare_mods(server, runtime, required, hashes or {})
+    elif not (server / "libraries").exists():
         with tempfile.TemporaryDirectory(dir=node) as temp:
             libraries = Path(temp) / "libraries"
             shutil.copytree(files.SERVER / "libraries", libraries)
             libraries.rename(server / "libraries")
     (server / "mods").mkdir(exist_ok=True)
     (server / "config/e4mc").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(files.SERVER / "mods" / files.RELAY, server / "mods" / files.RELAY)
+    if runtime is None:
+        shutil.copyfile(files.ROOT / "server/mods" / files.RELAY, server / "mods" / files.RELAY)
+    elif required is None and not mc_install.relay_file(server):
+        try:
+            mc_install.relay(runtime, server)
+        except (ValueError, OSError):
+            pass
     shutil.copyfile(files.ROOT / "e4mc-poc.toml", server / "config/e4mc/e4mc.toml")
     (server / "eula.txt").write_text("eula=true\n", "ascii")
     (server / "user_jvm_args.txt").write_text(

@@ -1,4 +1,4 @@
-"""Start an already installed Windows Forge 1.20.1 profile on our local server."""
+"""Start an installed Windows Forge 1.20.1 profile using Quick Play."""
 
 import json
 import os
@@ -7,9 +7,12 @@ import subprocess
 from pathlib import Path
 
 import files
+import join_compat
+import mc_install
+import mc_runtime as mc
 import modsync
 import tl_profile
-from tox_social import check
+from tox_social import ADDRESS, check
 
 MAIN = "cpw.mods.bootstraplauncher.BootstrapLauncher"
 MCP = "20230612.114412"
@@ -26,6 +29,12 @@ MODULES = (
 INSTALL_HINT = (
     "Один раз запустите эту сборку Forge 1.20.1 в TLauncher, затем закройте игру."
 )
+LOCAL_SERVER = "127.0.0.1:25565"
+
+
+def local_server(address):
+    match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", address)
+    return bool(match and int(match[1]) <= 65535)
 
 
 def windows_library(entry):
@@ -73,44 +82,99 @@ def library_paths(entries, libs):
     return paths, [modules[name] for name in MODULES]
 
 
-def arguments(profile, nick):
-    """Use a fixed Java entry point and options, never execute a launch command from JSON."""
-    player = files.offline_profile(nick)
-    root = profile.parent.parent
+def profile_version(profile, *, remote=True):
+    """Check launcher metadata without launching Java or reading mod files."""
     check(
         profile.parent.name.casefold() == "versions" and ";" not in str(profile),
         INSTALL_HINT,
     )
-    libs = root / "libraries"
     modsync.plain(profile)
-    modsync.plain(profile / "mods")
-    client = modsync.plain(profile / (profile.name + ".jar"))
     description = modsync.plain(profile / (profile.name + ".json"))
     check(
-        description.is_file()
-        and description.stat().st_size <= 4_000_000
-        and client.is_file()
-        and (profile / "mods").is_dir(),
-        INSTALL_HINT,
+        description.is_file() and description.stat().st_size <= 4_000_000,
+        "Не найдено описание версии. " + INSTALL_HINT,
     )
-    data = json.loads(description.read_text("utf-8-sig"))
-    args = [
-        v
-        for a in data["arguments"]["game"]
-        for v in (a["values"] if isinstance(a, dict) else [a])
-    ]
+    try:
+        data = json.loads(description.read_text("utf-8-sig"))
+        args = [
+            v
+            for a in data.get("arguments", {}).get("game", [])
+            for v in (a.get("values", []) if isinstance(a, dict) else [a])
+        ]
+        libs = [item["name"] for item in data.get("libraries", [])]
+        major = data.get("javaVersion", {}).get("majorVersion")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+        raise ValueError(
+            "Не удалось прочитать описание сборки. " + INSTALL_HINT
+        ) from exc
+
+    def option(flag):
+        if flag not in args:
+            return ""
+        pos = args.index(flag) + 1
+        check(
+            pos < len(args) and isinstance(args[pos], str) and args.count(flag) == 1,
+            INSTALL_HINT,
+        )
+        return args[pos]
+
+    game = option("--fml.mcVersion")
+    inherited = data.get("inheritsFrom", "")
+    for version in (game, inherited):
+        if isinstance(version, str) and re.fullmatch(join_compat.GAME_VERSION, version):
+            check(
+                version == modsync.GAME,
+                f"В сборке Minecraft {version}, нужен Minecraft {modsync.GAME}.",
+            )
+    for prefix, loader in (
+        ("net.fabricmc:fabric-loader:", "Fabric"),
+        ("net.neoforged:neoforge:", "NeoForge"),
+        ("org.quiltmc:quilt-loader:", "Quilt"),
+    ):
+        check(
+            not any(isinstance(lib, str) and lib.startswith(prefix) for lib in libs),
+            f"В сборке {loader}, нужен Forge {modsync.FORGE}.",
+        )
     check(
-        data["mainClass"] == MAIN
-        and "forgeclient" in args
-        and args[args.index("--fml.mcVersion") + 1] == "1.20.1"
-        and args[args.index("--fml.mcpVersion") + 1] == MCP,
-        INSTALL_HINT,
+        data.get("mainClass") == MAIN and "forgeclient" in args,
+        f"Выберите профиль Minecraft {modsync.GAME} с Forge {modsync.FORGE}.",
     )
-    forge = args[args.index("--fml.forgeVersion") + 1]
+    check(game == modsync.GAME and option("--fml.mcpVersion") == MCP, INSTALL_HINT)
+    forge = option("--fml.forgeVersion")
+    check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", forge), INSTALL_HINT)
+    if remote:
+        check(
+            forge == modsync.FORGE,
+            f"В сборке Forge {forge}, у хоста Forge {modsync.FORGE}.",
+        )
+        if major is not None:
+            check(type(major) in (int, float), INSTALL_HINT)
+            check(
+                major <= join_compat.JAVA_MAJOR,
+                f"Сборка требует Java {major}, для входа используется Java {join_compat.JAVA_MAJOR}.",
+            )
+    else:
+        check(forge.startswith("47."), INSTALL_HINT)
+    return data, forge
+
+
+def arguments(profile, nick, address=LOCAL_SERVER):
+    """Use a fixed Java entry point and options, never execute a launch command from JSON."""
+    player = files.offline_profile(nick)
     check(
-        re.fullmatch(r"47\.\d+\.\d+", forge)
+        local_server(address)
+        or (len(address) <= 253 and re.fullmatch(ADDRESS, address)),
+        "Адрес сервера не подтверждён.",
+    )
+    root = profile.parent.parent
+    data, forge = profile_version(profile, remote=not local_server(address))
+    libs = root / "libraries"
+    client = modsync.plain(profile / (profile.name + ".jar"))
+    check(
+        client.is_file()
+        and modsync.plain(profile / "mods").is_dir()
         and tl_profile.hash_file(client, "sha1") == tl_profile.CLIENT,
-        "Для быстрого входа нужен установленный клиент Minecraft Java 1.20.1 с Forge 47.",
+        INSTALL_HINT,
     )
     assets = root / "assets"
     index = data["assetIndex"]["id"]
@@ -144,6 +208,7 @@ def arguments(profile, nick):
     )
     return [
         str(files.JAVA),
+        *mc_install.client_agents(mc.Runtime("1.20.1", "Forge", forge, 17)),
         "-Xmx4G",
         "-Xss1M",
         f"-Djava.library.path={natives}",
@@ -200,17 +265,29 @@ def arguments(profile, nick):
         "--fml.mcpVersion",
         MCP,
         "--quickPlayMultiplayer",
-        "127.0.0.1:25565",
+        address,
     ]
 
 
-def prepare(profile, nick):
+def prepare(profile, nick, address=LOCAL_SERVER, runtime=None):
     check(
         not modsync.minecraft_open(),
-        "Minecraft уже открыт. Введите 127.0.0.1:25565 в «Прямом подключении».",
+        f"Minecraft уже открыт. Закройте игру или введите {address} в «Прямом подключении».",
     )
     try:
-        return arguments(profile, nick)
+        if runtime is None:
+            return arguments(profile, nick, address)
+        runtime.match(mc.detect(profile, legacy=False))
+        if runtime == mc.DEFAULT and not (profile / mc.MARKER).exists():
+            try:
+                return arguments(profile, nick, address)
+            except (FileNotFoundError, ValueError):
+                # Standard Forge profiles do not necessarily use TLauncher layout.
+                pass
+        import mc_client
+        check(local_server(address) or (len(address) <= 253 and re.fullmatch(ADDRESS, address)),
+              "Адрес сервера не подтверждён.")
+        return mc_client.command(profile, files.offline_profile(nick), address, runtime)
     except (KeyError, AttributeError, IndexError, TypeError) as exc:
         raise ValueError(INSTALL_HINT) from exc
 

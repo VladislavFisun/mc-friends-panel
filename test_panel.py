@@ -10,6 +10,45 @@ app.setStyle("Fusion")
 
 
 class PanelTests(unittest.TestCase):
+    def test_263_fabric_and_neoforge_relay_and_save_messages(self):
+        w = self.make_panel()
+        w.public, w.flush_on_stop = True, True
+        w.process_line("[12:20:00] [Server thread/INFO]: <Guest> [Netty NIO IO #1/INFO]: Domain assigned: fake.e4mc.link")
+        self.assertFalse(w.host)
+        for prefix in ("", " [e4mc/]"):
+            w.host = ""
+            w.process_line("[12:20:00] [Netty NIO IO #1/INFO]" + prefix + ": Domain assigned: test.e4mc.link\n")
+            self.assertEqual(w.host, "test.e4mc.link")
+        for prefix in ("", " [minecraft/MinecraftServer]"):
+            msg = "[12:20:00] [Server thread/INFO]" + prefix + ": System chat: Saved the game\n"
+            w.stopping = w.world_saved = False
+            w.process_line(msg)
+            self.assertFalse(w.world_saved)
+            w.stopping = True
+            w.process_line("[12:20:00] [Server thread/INFO]: <Guest> " + msg)
+            self.assertFalse(w.world_saved)
+            w.process_line(msg)
+            self.assertTrue(w.world_saved)
+        w.stopping = False
+
+    def test_early_stop_waits_for_done_and_flushes_before_stop(self):
+        w = self.make_panel()
+        w.running = w.flush_on_stop = True
+        with patch.object(w, "send") as send:
+            w.stop()
+            send.assert_not_called()
+            w.process_line('[12:20:00] [Server thread/INFO]: Done (0.454s)! For help, type "help"')
+            self.assertEqual([c.args[0] for c in send.call_args_list], ["save-all flush", "stop"])
+            self.assertFalse(w.ready)
+        w.running = w.stopping = False
+
+    def test_local_probe_retries_early_disconnect_before_auto_join(self):
+        panel = Mock()
+        with patch("mc_status.ping", side_effect=[EOFError(), "Ready"]) as ping, patch("panel.time.sleep"):
+            Panel.probe(panel, 7, 0, "127.0.0.1", 25565, "server")
+        self.assertEqual(ping.call_count, 2)
+        panel.events.put.assert_called_once_with(("ping", (7, 0, True, "Ready")))
+
     def make_panel(self, demo=False):
         w = Panel(demo)
         w.setAttribute(Qt.WA_DontShowOnScreen, True)

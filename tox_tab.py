@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 )
 
 import files
+import mc_runtime as mc
+import publish_mods
 import tox_groups
 from tox_access import GuestList
 from tox_directory import Worker
@@ -151,7 +153,7 @@ class NetworkTab:
         label(tools, "Мой сервер", "sub")
         self.game_name = line(tools, "Название игры")
         self.pack = line(tools, "Сборка")
-        self.pack.setText("Forge 47.4.32")
+        self.pack.setText(mc.server(files.SERVER).label[:48])
         self.publish = p.btn(tools, "Опубликовать", self.toggle_server)
         self.server_hint = label(self.publish_box, "", "meta", wrap=True)
         self.timer = QTimer(p, interval=180)
@@ -206,6 +208,8 @@ class NetworkTab:
         self.render()
 
     def shutdown(self):
+        if self.p.desktop and self.p.desktop.call:
+            self.p.desktop.call.reject()
         self.automatic = False
         self.retry.stop()
         if self.worker:
@@ -226,7 +230,7 @@ class NetworkTab:
         if self.waiting and time.monotonic() >= self.waiting[-1]:
             self.abort_approval()
             self.p.feedback(
-                "Forge не подтвердил обновление списка. Адрес не отправлен."
+                "Сервер не подтвердил обновление списка. Адрес не отправлен."
             )
         while self.worker and not self.worker.output.empty():
             kind, data = self.worker.output.get_nowait()
@@ -243,6 +247,10 @@ class NetworkTab:
                     self.retry_seconds = min(self.retry_seconds * 2, 120)
                 elif not self.shown:
                     self.timer.stop()
+            elif kind == "voice":
+                if self.p.desktop and self.p.desktop.call:
+                    self.p.desktop.call.receive(*data)
+                continue
             elif kind in ("error", "notice"):
                 self.alert = data or "Не удалось подключиться к Tox."
                 self.p.feedback(self.alert)
@@ -347,7 +355,7 @@ class NetworkTab:
                         [
                             card_data["title"],
                             person(k),
-                            "1.20.1  ·  " + card_data["pack"],
+                            card_data["version"] + "  ·  " + card_data["pack"],
                             f"{card_data['online']} / {card_data['limit']}",
                         ],
                     )
@@ -612,6 +620,30 @@ class NetworkTab:
             return
         if not self.worker or not self.available():
             return
+        from desktop_invite import choose_offer
+
+        desktop = getattr(self.p, "desktop", None)
+        client = None
+        if desktop:
+            profile = desktop.library.client_for(desktop.active)
+            if profile:
+                client = desktop.library.pack(profile)
+        if client is None and mc.server(files.SERVER) == mc.DEFAULT:
+            profile = publish_mods.profile()
+            if (profile / "mods").is_dir():
+                client = profile
+        try:
+            if client:
+                try:
+                    mc.server(files.SERVER).match(mc.detect(client, legacy=False))
+                except (ValueError, OSError):
+                    client = None
+            offer = choose_offer(self.p, files.SERVER, client)
+        except (OSError, ValueError) as exc:
+            self.p.feedback(str(exc))
+            return
+        if offer is None or not self.worker or not self.available():
+            return
         if self.published:
             self.hide_server()
         self.alert = ""
@@ -624,10 +656,10 @@ class NetworkTab:
             "pack": pack,
             "online": self.last_game[0],
             "limit": self.last_game[1],
-            "version": "1.20.1",
+            "version": mc.server(files.SERVER).game,
         }
         self.audience = audience
-        self.worker.submit("publish", self.published.copy(), self.route, audience)
+        self.worker.submit("publishPack", self.published.copy(), self.route, audience, *offer, mc.server(files.SERVER).wire())
         self.controls()
 
     def hide_server(self):
@@ -707,7 +739,7 @@ class NetworkTab:
             )
             self.p.send("whitelist reload")
             self.p.roster()
-            self.p.feedback("Ждём подтверждения белого списка от Forge…")
+            self.p.feedback("Ждём подтверждения белого списка от сервера…")
         except (OSError, ValueError, TypeError, KeyError) as exc:
             self.p.feedback(str(exc))
 
@@ -726,8 +758,8 @@ class NetworkTab:
 
     def from_console(self, text):
         if not self.waiting or not re.fullmatch(
-            r"(?:\[[^\]\r\n]+\]\s+)?\[Server thread/INFO\]\s+"
-            r"\[(?:minecraft/(?:MinecraftServer|DedicatedServer)|net\.minecraft\.server\.MinecraftServer/)\]: Reloaded the whitelist\s*",
+            r"(?:\[[^\]\r\n]+\]\s+)?\[Server thread/INFO\]"
+            r"(?:\s+\[(?:minecraft/(?:MinecraftServer|DedicatedServer)|net\.minecraft\.server\.MinecraftServer/)\])?: Reloaded the whitelist\s*",
             text,
         ):
             return

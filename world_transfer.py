@@ -9,6 +9,7 @@ from pathlib import Path
 
 import cloud_sync as sync
 import modsync
+import mc_runtime as mc
 import tl_profile
 import world_delta as delta
 import world_pack
@@ -157,6 +158,9 @@ def initialize(profile, key, src, members, *, mods=None, number=1, storage=open_
         main=profile["main"],
         revision=1,
         mods=mods,
+        runtime=mc.server(src.parent).wire(),
+        artifacts={name: modsync.sha(modsync.plain(src.parent / "mods" / modsync.filename(name)))
+                   for name in mods or {}},
     )
     registry.write("hosts.json", roster, create=True)
     index = delta.index_world(src)
@@ -235,6 +239,8 @@ class Transfer:
             "Изменилась привязка папки передачи.",
         )
         self.mods = roster["mods"]
+        self.runtime = mc.Runtime.parse(roster.get("runtime", mc.DEFAULT))
+        self.artifacts = roster.get("artifacts", {})
         self.full = verified(
             self.main.read("world.json"), "full", self.world, self.members
         )
@@ -351,6 +357,7 @@ class Transfer:
             "address": None,
             "sha256": self.head["sha256"],
             "mods": self.mods,
+            "runtime": self.runtime.wire(),
             "by": self.members[self.head["issuer"]]["name"],
             "mode": self.head["storage"],
             "at": self.head["at"],
@@ -434,6 +441,9 @@ class Transfer:
 
     def _client(self, stage, game_root):
         client = stage / "client"
+        require(self.runtime == mc.DEFAULT,
+                f"Для {self.runtime.label} выберите установленную сборку в лаунчере. "
+                "Снимите флажок установки в TLauncher для запуска сервера.")
         if self.mods and set(self.mods) - {sync.files.RELAY}:
             raise ValueError(
                 "Для изменённой сборки установите клиент отдельно и снимите флажок TLauncher."
@@ -454,13 +464,19 @@ class Transfer:
             )
         return self._state()
 
-    def take(self, name, archive=None, game_root=None):
+    def take(self, name, archive=None, game_root=None, *, prepare=False):
         require(not archive, "Для общего мира доступно только последнее состояние.")
         state = self.status()
         require(
             not self.ticket.exists() and not state["owner"],
             "Мир занят или осталась локальная передача.",
         )
+        if game_root is not None and self.runtime != mc.DEFAULT:
+            raise ValueError(f"Для {self.runtime.label} подготовьте клиент отдельно и отключите установку в TLauncher.")
+        if prepare:
+            sync.prepare(self.node, initial_nick=None, runtime=self.runtime,
+                         required=self.mods, hashes=self.artifacts)
+        self.runtime.match(mc.server(self.server))
         require(
             self.mods is None or sync.mods(self.server) == self.mods,
             "Состав серверных модов не совпадает. Установите согласованную сборку.",
@@ -470,12 +486,14 @@ class Transfer:
         with tempfile.TemporaryDirectory(dir=self.node) as tmp:
             stage = Path(tmp)
             before = self._materialize(stage / "world")
+            session["runtime"] = self.runtime.wire()
             modsync.atomic(self.base, before)
             modsync.atomic(self.ticket, session)
             self._update_feed({"id": sid, "parent": session["parent"]})
             try:
                 self._read()
                 self._check_active(session)
+                require(session["runtime"] == self.runtime.wire(), "Автор изменил сборку. Повторите вход.")
                 if game_root is not None:
                     self.installed = tl_profile.install(
                         game_root, self._client(stage, game_root)
@@ -578,6 +596,7 @@ class Transfer:
             ticket and ticket["stage"] == "ready",
             "Нет подготовленного мира для передачи.",
         )
+        mc.Runtime.parse(ticket.get("runtime", mc.DEFAULT)).match(mc.server(self.server))
         # Preserve a stopped game even if the first remote read is offline.
         baseline = json.loads(self.base.read_bytes())
         result = delta.index_world(self.server / "world")
@@ -606,6 +625,8 @@ class Transfer:
                 return self.status()
         else:
             self._check_active(ticket)
+            require(self.runtime.wire() == ticket.get("runtime", mc.DEFAULT.wire()),
+                    "Автор изменил сборку во время сеанса. Локальные файлы сохранены.")
             require(
                 self.mods is None or sync.mods(self.server) == self.mods,
                 "Состав серверных модов изменился.",

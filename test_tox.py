@@ -1,5 +1,6 @@
 """No network, no accounts, no user world changes."""
 
+import hashlib
 import json
 import tempfile
 import time
@@ -9,10 +10,13 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import files
+import invite_pack
 import tox_groups
 from panel import Panel, QApplication, Qt
+from test_modsync import jar
 from tox_access import GuestList
 from tox_directory import Directory, checked_card
+from tox_mod_files import file_stamp
 from tox_social import Frames, Inbox, labels, profile, tag
 
 app = QApplication.instance() or QApplication([])
@@ -62,8 +66,143 @@ class Base(unittest.TestCase):
         home.mkdir()
         return Frames(profile(home), "Вера")
 
+    def connected_pair(self):
+        host = self.directory()
+        host.frames.name = "🦜" * 32
+        home = self.root / "guest"
+        home.mkdir()
+        guest_node = Mock()
+        guest_node.events = deque()
+        guest_node.name = ("Я" * 32).encode()
+        guest_node.groups.return_value = {0: CHAT}
+        guest_node.key.return_value = PEER
+        guest_node.savedata.return_value = b"guest"
+        guest_node.bytes.return_value = b"\x02" * 36 + b"\0\0"
+        guest = Directory(guest_node, home, [CHAT])
+        self.addCleanup(guest.close)
+        self.addCleanup(setattr, self.node.send_frame, "side_effect", None)
+        self.addCleanup(setattr, guest_node.send_frame, "side_effect", None)
+
+        def deliver(target, group, packet, peer):
+            target.process(("packet", group, 1, peer is not None, packet))
+            return True
+
+        self.node.send_frame.side_effect = lambda *args: deliver(guest, *args)
+        guest_node.send_frame.side_effect = lambda *args: deliver(host, *args)
+        return host, guest
+
 
 class Protocol(Base):
+    def test_only_approved_guest_can_request_an_offered_jar(self):
+        host = self.directory()
+        guest = self.remote_frames()
+        card = sample()
+        host.publish(card, "demo.e4mc.link")
+        host.process(("packet", 0, 4, False, guest.sign(CHAT, PEER, "hello", {})))
+        ref = tag()
+        request = {
+            "id": ref, "kind": "join", "data": {"game": card["id"], "nick": "Guest"},
+            "until": self.now + 120,
+        }
+        host.process(("packet", 0, 4, True, guest.sign(CHAT, PEER, "event", request, host.frames.id)))
+        file = self.root / "shared.jar"
+        file.write_bytes(b"fixture")
+        digest = hashlib.sha512(b"fixture").hexdigest()
+        with file.open("rb") as stream:
+            host.mod_files.sources[digest] = file, file_stamp(stream)
+        node = Mock(public="b" * 64, events=deque())
+        host.mod_files.node = node
+        token = tag()
+        ask = {"ref": ref, "id": token, "digest": digest, "key": "a" * 64}
+
+        def private(kind, payload):
+            host.process(("packet", 0, 4, True, guest.sign(CHAT, PEER, kind, payload, host.frames.id)))
+
+        private("jarAsk", ask)
+        node.contact.assert_not_called()
+        host.inbox.decide(guest.id, ref, True, card["id"], host.host)
+        private("jarAsk", dict(ask, digest="f" * 128))
+        node.contact.assert_not_called()
+        private("jarAsk", ask)
+        node.contact.assert_called_once_with(ask["key"])
+        host.mod_files.tick(host.clock())
+        node.offer.assert_not_called()
+        private("jarReady", {"ref": ref, "id": token})
+        host.mod_files.tick(host.clock())
+        node.offer.assert_called_once()
+        host.publish(None, "")
+        self.assertFalse(host.mod_files.uploads)
+        node.control.assert_called_once()
+
+    def test_invited_guest_gets_mod_list_on_first_tick_after_approval(self):
+        host, guest = self.connected_pair()
+        host.broadcast("hello", {})
+        guest.broadcast("hello", {})
+        for local, remote in ((host, guest), (guest, host)):
+            with local.inbox.db:
+                local.inbox.contact(remote.frames.id, remote.inbox.address)
+
+        mod = self.root / "physics.jar"
+        mod.write_bytes(jar("physics", "1"))
+        env = ["26.3", "Forge", "66.1.9", 25]
+        card = dict(sample(),version=env[0])
+        host.command("publishPack", card, "demo.e4mc.link", "invite", [mod], [], env)
+        self.assertNotIn(host.frames.id, guest.snapshot()["servers"])
+        host.command("invite", guest.frames.id, card["id"])
+        host.tick()
+        guest.command("request", host.frames.id, card["id"], "QAGuest")
+        guest.tick()
+        join = next(e for e in guest.snapshot()["events"] if e["kind"] == "join")
+        self.assertNotIn("host", join)
+        host.command("decide", guest.frames.id, join["id"], True)
+        host.tick()
+
+        token = tag()
+        guest.command("packRequest", host.frames.id, join["id"], token)
+        guest.tick()
+        digest = hashlib.sha512(mod.read_bytes()).hexdigest()
+        self.assertEqual(
+            guest.snapshot()["packResult"],
+            dict(id=token, mods=[[mod.name, digest, True]], env=env),
+        )
+
+    def test_guest_pack_requires_approval_and_downloads_multiple_private_pages(self):
+        host, guest = self.connected_pair()
+        rows = [
+            [f"Мод-{i}.jar", hashlib.sha512(str(i).encode()).hexdigest(), i % 2 == 0]
+            for i in range(12)
+        ]
+        pages = invite_pack.encode_pages(rows)
+        self.assertGreater(len(pages), 1)
+        env = ["1.21.1", "NeoForge", "21.1.172", 21]
+        card = dict(sample(), version=env[0])
+        host.publish(card, "demo.e4mc.link", pages=pages, runtime=env)
+        guest.inbox.request(host.frames.id, card["id"], "Guest")
+        guest.inbox.dispatch(self.now, guest.direct)
+        ref = host.snapshot()["events"][0]["id"]
+        token = tag()
+        guest.direct(host.frames.id, "packAsk", dict(ref=ref, id=token, index=0))
+        self.assertNotIn(
+            "packPage", [json.loads(c.args[1])[0][6] for c in self.node.send_frame.call_args_list],
+        )
+        host.inbox.decide(guest.frames.id, ref, True, card["id"], host.host)
+        host.inbox.dispatch(self.now, host.direct)
+        guest.request_pack(host.frames.id, ref, token)
+        for _ in pages:
+            guest.pack_download["due"] = 0
+            guest.poll_pack(guest.clock())
+        self.assertEqual(
+            guest.snapshot()["packResult"],
+            dict(id=token, mods=rows, env=env),
+        )
+        self.assertTrue(all(
+            c.args[2] == 1 for c in self.node.send_frame.call_args_list
+            if json.loads(c.args[1])[0][6] == "packPage"
+        ))
+        host.publish(None, "")
+        guest.request_pack(host.frames.id, ref, tag())
+        self.assertIn("error", guest.snapshot()["packResult"])
+
     def test_signed_bundle_rejects_replaced_id_and_rollback(self):
         payload = json.loads(tox_groups.BUNDLE.read_bytes())
         self.assertEqual(len(tox_groups.verify(payload)), 3)

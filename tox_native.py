@@ -45,6 +45,14 @@ on_join = c.CFUNCTYPE(None, ptr, num, num, ptr)
 on_packet = c.CFUNCTYPE(None, ptr, num, num, ptr, size, ptr)
 on_exit = c.CFUNCTYPE(None, ptr, num, num, num, ptr, size, ptr, size, ptr)
 on_self = c.CFUNCTYPE(None, ptr, num, ptr)
+uint64 = c.c_uint64
+on_file = c.CFUNCTYPE(None, ptr, num, num, num, uint64, ptr, size, ptr)
+on_file_chunk = c.CFUNCTYPE(None, ptr, num, num, uint64, ptr, size, ptr)
+on_chunk_request = c.CFUNCTYPE(None, ptr, num, num, uint64, size, ptr)
+on_file_control = c.CFUNCTYPE(None, ptr, num, num, num, ptr)
+FILE_DATA = FILE_RESUME = 0
+FILE_CANCEL = 2
+FILE_SEND_QUEUE_FULL = 7
 
 
 def library():
@@ -85,6 +93,15 @@ def library():
     bind("friend_add_norequest", num, ptr, ptr, ptr)
     bind("friend_by_public_key", num, ptr, ptr, ptr)
     bind("friend_delete", boolean, ptr, num, ptr)
+    bind("friend_get_connection_status", num, ptr, num, ptr)
+    bind("file_send", num, ptr, num, num, uint64, ptr, ptr, size, ptr)
+    bind("file_get_file_id", boolean, ptr, num, num, ptr, ptr)
+    bind("file_control", boolean, ptr, num, num, num, ptr)
+    bind("file_send_chunk", boolean, ptr, num, num, uint64, ptr, size, ptr)
+    bind("callback_file_recv", None, ptr, on_file)
+    bind("callback_file_recv_chunk", None, ptr, on_file_chunk)
+    bind("callback_file_chunk_request", None, ptr, on_chunk_request)
+    bind("callback_file_recv_control", None, ptr, on_file_control)
     bind("group_get_group_list_size", num, ptr)
     bind("group_get_group_list", None, ptr, ptr)
     bind("group_self_set_name", boolean, ptr, num, ptr, size, ptr)
@@ -169,6 +186,13 @@ class Peer:
         key = other.bytes(self.lib.tox_self_get_dht_id)
         if not self.lib.tox_bootstrap(self.instance, b"127.0.0.1", port, key, None):
             raise RuntimeError("Не удалось связать тестовые узлы.")
+
+    def connect(self):
+        for host, port, key in NODES:
+            self.lib.tox_bootstrap(self.instance, host, 33445, bytes.fromhex(key), None)
+            self.lib.tox_add_tcp_relay(
+                self.instance, host, port, bytes.fromhex(key), None
+            )
 
     def enter(self, chat=None):
         err = num()
@@ -272,13 +296,6 @@ class Node(Peer):
             lambda _, g, p, *args: self.events.append(("exit", g, p)),
         )
 
-    def connect(self):
-        for host, port, key in NODES:
-            self.lib.tox_bootstrap(self.instance, host, 33445, bytes.fromhex(key), None)
-            self.lib.tox_add_tcp_relay(
-                self.instance, host, port, bytes.fromhex(key), None
-            )
-
     def savedata(self):
         return self.bytes(
             self.lib.tox_get_savedata, self.lib.tox_get_savedata_size(self.instance)
@@ -329,3 +346,102 @@ class Node(Peer):
                 raise ValueError("Tox отклонил контакт.")
         if not add and not error.value:
             self.lib.tox_friend_delete(self.instance, number, None)
+
+
+class FilePeer(Peer):
+    """Keep transient file connections separate from the saved social Tox profile."""
+
+    def __init__(self, lib):
+        super().__init__(lib, "FKAE")
+        self.public = self.bytes(lib.tox_self_get_public_key).hex()
+        self.events = deque()
+
+        def chunk(_, friend, file, position, data, length, ctx):
+            self.events.append(
+                (
+                    "chunk",
+                    friend,
+                    file,
+                    position,
+                    c.string_at(data, length) if length else b"",
+                )
+            )
+
+        self.callbacks = (
+            on_file(
+                lambda _, friend, file, kind, length, *rest: self.events.append(
+                    ("file", friend, file, kind, length)
+                )
+            ),
+            on_file_chunk(chunk),
+            on_chunk_request(
+                lambda _, friend, file, position, length, ctx: self.events.append(
+                    ("send", friend, file, position, length)
+                )
+            ),
+            on_file_control(
+                lambda _, friend, file, command, ctx: self.events.append(
+                    ("control", friend, file, command)
+                )
+            ),
+        )
+        for kind, callback in zip(
+            ("recv", "recv_chunk", "chunk_request", "recv_control"), self.callbacks
+        ):
+            getattr(lib, "tox_callback_file_" + kind)(self.instance, callback)
+
+    def contact(self, key):
+        public = bytes.fromhex(key)
+        err = num()
+        friend = self.lib.tox_friend_by_public_key(self.instance, public, c.byref(err))
+        if err.value:
+            friend = self.lib.tox_friend_add_norequest(
+                self.instance, public, c.byref(err)
+            )
+            if err.value:
+                raise ValueError("Tox отклонил соединение для передачи модов.")
+        return friend
+
+    def delete(self, friend):
+        self.lib.tox_friend_delete(self.instance, friend, None)
+
+    def connected_to(self, friend):
+        return bool(
+            self.lib.tox_friend_get_connection_status(self.instance, friend, None)
+        )
+
+    def offer(self, friend, file_id, length):
+        name = b"fkae-mod.jar"
+        err = num()
+        file = self.lib.tox_file_send(
+            self.instance,
+            friend,
+            FILE_DATA,
+            length,
+            file_id,
+            name,
+            len(name),
+            c.byref(err),
+        )
+        if err.value:
+            raise OSError("Не удалось предложить файл через Tox.")
+        return file
+
+    def identifier(self, friend, file):
+        result = c.create_string_buffer(32)
+        if self.lib.tox_file_get_file_id(self.instance, friend, file, result, None):
+            return result.raw
+        return None
+
+    def control(self, friend, file, command):
+        return self.lib.tox_file_control(self.instance, friend, file, command, None)
+
+    def send_chunk(self, friend, file, position, data):
+        err = num()
+        if self.lib.tox_file_send_chunk(
+            self.instance, friend, file, position, data, len(data), c.byref(err)
+        ):
+            return True
+        if err.value == FILE_SEND_QUEUE_FULL:
+            return False
+        raise OSError("Не удалось передать часть файла через Tox.")

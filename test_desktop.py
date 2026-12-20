@@ -13,6 +13,9 @@ from zipfile import ZipFile
 import desktop_packs
 import files
 import game_client
+import invite_pack
+import join_compat
+import mc_runtime as mc
 import tl_profile
 from desktop_state import Library
 from panel import Panel, QApplication, Qt
@@ -47,6 +50,19 @@ class LibraryTests(unittest.TestCase):
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b"fixture")
         self.lib = Library(self.server, home / "library")
+
+    def test_refresh_keeps_the_published_world_visible_until_scan_finishes(self):
+        key = self.lib.create("main", "First", 0, True)
+        self.lib.refresh()
+        import desktop_state
+        read = desktop_state.load
+
+        def observe(path, default):
+            self.assertEqual(self.lib.server(key), self.lib.home / key / "server")
+            return read(path, default)
+
+        with patch.object(desktop_state, "load", side_effect=observe):
+            self.lib.refresh()
 
     def test_isolated_copy(self):
         key = self.lib.create("main", "Копия", 0, True)
@@ -132,10 +148,120 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--username") + 1], "Lime")
             self.assertEqual(cmd[-2:], ["--quickPlayMultiplayer", "127.0.0.1:25565"])
             self.assertNotIn("elsewhere.invalid:25565", cmd)
+            self.assertEqual(
+                game_client.arguments(profile, "Lime", "friend.e4mc.link")[-2:],
+                ["--quickPlayMultiplayer", "friend.e4mc.link"],
+            )
+            with self.assertRaises(ValueError):
+                game_client.arguments(profile, "Lime", "friend.e4mc.link --username Fake")
             with self.assertRaises(ValueError):
                 game_client.library_paths(
                     [dict(name="mod:test:1", artifact={"path": "../wrong.jar"})], libs
                 )
+
+    def test_invite_checks_required_versions_and_allows_optional_and_client_mods(self):
+        profile = self.lib.home / "versions" / "Сборка"
+        mods = profile / "mods"
+        mods.mkdir(parents=True)
+        required = mods / "physics.jar"
+        required.write_bytes(jar("physics", "1"))
+        optional = self.lib.home / "optional.jar"
+        optional.write_bytes(jar("wind", "1"))
+        rows = invite_pack.manifest([required], [optional])
+        invite_pack.check_profile(profile, rows)
+
+        extra = mods / "extra.jar"
+        extra.write_bytes(jar("extra", "1"))
+        with patch("publish_mods.modrinth_version", return_value=({}, {"server_side": "unsupported"})):
+            invite_pack.check_profile(profile, rows)
+        with patch("publish_mods.modrinth_version", return_value=({}, {"server_side": "required"})):
+            with self.assertRaisesRegex(ValueError, "extra.jar"):
+                invite_pack.check_profile(profile, rows)
+        required.write_bytes(jar("physics", "2"))
+        with self.assertRaisesRegex(ValueError, "physics.jar"):
+            invite_pack.check_profile(profile, rows)
+
+    def test_guest_download_includes_selected_mods_and_checks_hashes_before_install(self):
+        root = self.lib.home / "game"
+        base = root / "versions" / "F.K.A.E"
+        (base / "natives").mkdir(parents=True)
+        (base / "natives" / "native.dll").write_bytes(b"fixture")
+        payloads = {}
+        paths = []
+        for mod in ("core", "extra", "skipped"):
+            path = self.lib.home / (mod + ".jar")
+            path.write_bytes(jar(mod, "1"))
+            paths.append(path)
+            payloads[invite_pack.modsync.sha(path)] = path.read_bytes()
+        rows = invite_pack.manifest(paths[:1], paths[1:])
+        chosen = rows[1][1]
+
+        def artifact(digest):
+            return {"sha512": digest, "size": len(payloads[digest])}
+
+        def download(entry, path):
+            path.write_bytes(payloads[entry["sha512"]])
+
+        sources = []
+
+        def fetch_peer(name, digest, path):
+            sources.append(name)
+            if digest == chosen:
+                return "Хост не передал файл."
+            path.write_bytes(payloads[digest])
+            return None
+
+        def install(game, stage, *, cancelled):
+            self.assertFalse(cancelled())
+            self.assertEqual(game, root)
+            self.assertEqual({p.name for p in (stage / "mods").iterdir()}, {"core.jar", "extra.jar"})
+            self.assertEqual((stage / "natives" / "native.dll").read_bytes(), b"fixture")
+            return base
+
+        with (
+            patch("modsync.minecraft_open", return_value=False),
+            patch("tl_profile.base_version", return_value=({}, base / "F.K.A.E.jar")),
+            patch("publish_mods.modrinth_version", side_effect=lambda digest: (digest, {})) as modrinth,
+            patch("publish_mods.download_entry", side_effect=lambda _, digest: artifact(digest)),
+            patch("modsync.download", side_effect=download),
+            patch("tl_profile.install", side_effect=install) as install_profile,
+        ):
+            self.assertEqual(invite_pack.install(root, rows, {chosen}, fetch_peer=fetch_peer), base)
+            self.assertEqual(sources, ["core.jar", "extra.jar"])
+            modrinth.assert_called_once_with(chosen)
+            payloads[chosen] = b"wrong"
+            with self.assertRaisesRegex(ValueError, "extra.jar"):
+                invite_pack.install(root, rows, {chosen}, fetch_peer=fetch_peer)
+            install_profile.assert_called_once()
+
+    def test_avatar_keeps_center_and_discards_metadata(self):
+        import base64
+        from PySide6.QtGui import QImage
+        from desktop_state import make_avatar
+
+        source = self.lib.home / "аватар.png"
+        image = QImage(6, 2, QImage.Format_ARGB32)
+        image.fill(Qt.red)
+        image.setText("Comment", "private")
+        for y in range(2):
+            image.setPixelColor(2, y, Qt.blue)
+            image.setPixelColor(3, y, Qt.transparent)
+        self.assertTrue(image.save(str(source)))
+        value = make_avatar(source)
+        result = QImage.fromData(base64.b64decode(value.split(",")[1]))
+        self.assertEqual((result.width(), result.height()), (128, 128))
+        self.assertEqual(result.pixelColor(0, 0), Qt.blue)
+        self.assertEqual(result.pixelColor(127, 127).alpha(), 0)
+        self.assertFalse(result.textKeys())
+        self.lib.save(avatar=value)
+        source.unlink()
+        self.assertEqual(Library(self.server, self.lib.home).prefs["avatar"], value)
+        self.assertFalse(self.lib.custom)
+        with self.assertRaises(ValueError):
+            make_avatar(self.server / "ops.json")
+        for invalid in (True, 8, "../avatar.png", "data:image/png;base64,broken"):
+            self.lib.save(avatar=invalid)
+            self.assertEqual(Library(self.server, self.lib.home).prefs["avatar"], 0)
 
     def test_persistent_local_cover(self):
         self.assertEqual(self.lib.describe("main")["art"], 0)
@@ -196,6 +322,7 @@ class LibraryTests(unittest.TestCase):
         (folder / "oculus.jar").write_bytes(jar("oculus", "1"))
         (folder / "old.jar.disabled").write_bytes(b"disabled")
         (folder / "unknown.jar").write_bytes(b"not a Forge mod")
+        mc.record(profile, mc.DEFAULT)
         key = self.lib.add_pack(profile.parent, profile.name)
         preview = desktop_packs.preview(profile)
         return profile, key, dict(id=key, revision=preview["revision"], mods=[0])
@@ -243,13 +370,15 @@ class LibraryTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 self.lib.create("main", "Сервер", 0, False, {**selection, **bad})
+        (profile / mc.MARKER).unlink()
+        selection["runtime"] = join_compat.requirements()
         meta = profile / (profile.name + ".json")
         meta.write_text(
             '{"libraries":[{"name":"net.minecraftforge:fmlloader:1.21.1-52.0"}]}'
         )
         with self.assertRaisesRegex(ValueError, "1.21.1"):
             self.lib.create("main", "Сервер", 0, False, selection)
-        meta.write_text("{}")
+        mc.record(profile, mc.DEFAULT)
         (profile / "mods/items%2B1.0.jar").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "изменился"):
             self.lib.create("main", "Сервер", 0, False, selection)
@@ -259,6 +388,19 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(list(self.lib.home.iterdir()), [self.lib.path])
         profile.rename(profile.with_name("Перенесено"))
         self.lib.remove_pack(key)
+
+    def test_remove_jar_is_recoverable_and_respects_managed_mods(self):
+        profile, _, _ = self.pack_fixture()
+        name = "items%2B1.0.jar"
+        path = profile / "mods" / name
+        original = path.read_bytes()
+        with patch("modsync.minecraft_open", return_value=False):
+            with patch.object(desktop_packs, "managed_files", return_value={name: "managed"}):
+                with self.assertRaises(ValueError):
+                    desktop_packs.remove_jar(profile, name)
+            desktop_packs.remove_jar(profile, name)
+        self.assertFalse(path.exists())
+        self.assertEqual((profile / "removed-mods" / name).read_bytes(), original)
 
     def test_persistent_pack_choices_and_private_zip(self):
         profile, key, selection = self.pack_fixture()
@@ -395,6 +537,195 @@ class DesktopTests(unittest.TestCase):
                 return values[0]
         self.fail("No JavaScript response")
 
+    def wait_for_profiles(self, join):
+        for _ in range(100):
+            if join.scan is None:
+                return
+            self.wait(20)
+        self.fail("Не завершился поиск сборок")
+
+    def test_guest_scan_retry_manual_choice_and_changes_before_play(self):
+        from PySide6.QtWidgets import QWidget
+
+        from desktop_invite import RemoteJoin
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("tl_profile.settings", return_value=(str(root), "")))
+        self.enterContext(patch("mc_install.java", return_value="java"))
+        ui = QWidget()
+        self.addCleanup(ui.deleteLater)
+        ui.p = ui
+        ui.library = Library(root / "server", root / "panel")
+        card = sample()
+        event = {
+            "peer": PEER, "id": "ref", "game": card["id"], "kind": "join", "nick": "Lime",
+            "sent": True, "state": "accepted", "host": "friend.e4mc.link",
+        }
+        state = {"servers": {PEER: card}, "events": [event]}
+        ui.net = Mock(state=state)
+        join = RemoteJoin(ui)
+        join.show(PEER, "ref")
+        self.addCleanup(join.dialog.reject)
+        required = root / "core.jar"
+        required.write_bytes(jar("core", "1"))
+        rows = invite_pack.manifest([required], [])
+
+        def receive():
+            state["packResult"] = {"id": join.token, "mods": rows, "env": mc.DEFAULT.wire()}
+            join.observe()
+            self.wait_for_profiles(join)
+
+        receive()
+        self.assertFalse(join.local.isEnabled())
+        self.assertIn("Подходящей сборки нет", join.profile_hint.text())
+        self.assertTrue(join.download.isEnabled())
+        for name in ("First", "Second"):
+            profile = root / "versions" / name
+            (profile / "mods").mkdir(parents=True)
+            mc.record(profile, mc.DEFAULT)
+            (profile / "mods/core.jar").write_bytes(required.read_bytes())
+        join.retry.click()
+        receive()
+        self.assertEqual(join.profiles.currentData().name, "First")
+        join.profiles.setCurrentIndex(2)
+        self.assertEqual(join.profiles.currentData(), profile)
+        self.assertTrue(join.local.isEnabled())
+        (profile / "mods/core.jar").write_bytes(jar("core", "2"))
+        with patch("game_client.prepare") as prepare, patch("game_client.launch") as launch:
+            join.local.click()
+            for _ in range(100):
+                if not join.job:
+                    break
+                self.wait(20)
+            self.assertIn("core.jar", join.status.text())
+            prepare.assert_not_called()
+            launch.assert_not_called()
+        join.retry.click()
+        receive()
+        self.assertEqual(join.profiles.currentData().name, "First")
+        join.profiles.setCurrentIndex(2)
+        self.assertFalse(join.local.isEnabled())
+        self.assertIn("core.jar", join.profile_hint.text())
+        # A queued completion cannot restore access after the host withdraws it.
+        join.retry.click()
+        state["packResult"] = {"id": join.token, "mods": rows, "env": mc.DEFAULT.wire()}
+        join.observe()
+        stale = join.scan
+        state["events"].clear()
+        join.observe()
+        join.show_profiles(stale, [invite_pack.ProfileMatch(profile)])
+        self.assertFalse(join.local.isEnabled())
+        self.assertFalse(join.download.isEnabled())
+        self.assertFalse(join.retry.isEnabled())
+
+    def test_approval_opens_pack_choice_and_local_profile_launches_to_friend(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "versions" / "My Forge"
+            (profile / "mods").mkdir(parents=True)
+            args = ["--launchTarget", "forgeclient", "--fml.mcVersion", "1.20.1",
+                    "--fml.forgeVersion", "47.4.32", "--fml.mcpVersion", game_client.MCP]
+            descriptor = json.dumps({"mainClass": game_client.MAIN, "arguments": {"game": args}})
+            (profile / "My Forge.json").write_text(descriptor)
+            other = root / "versions" / "Other"
+            (other / "mods").mkdir(parents=True)
+            (other / "Other.json").write_text(descriptor.replace("1.20.1", "1.21.1"))
+            java = root / "jre/bin/java.exe"
+            java.parent.mkdir(parents=True)
+            java.touch()
+            (java.parent.parent / "release").write_text('JAVA_VERSION="17.0.10"')
+            self.enterContext(patch.object(files, "JAVA", java))
+            library = Library(Path.cwd() / "server", root / "panel")
+            with patch.object(desktop, "Library", return_value=library):
+                panel = Panel(desktop=True, auto_network=False)
+            net = panel.network
+            peer, mid = ("1" * 64, "2" * 32)
+            card = sample()
+            net.worker = Mock(output=queue.SimpleQueue())
+            net.state["people"] = {peer: dict(name="Friend", online=True, friend=True)}
+            net.state["servers"] = {peer: card}
+            invitation = dict(peer=peer, id="3" * 32, game=card["id"], kind="invite",
+                              sent=False, state="received")
+            net.state["events"] = [invitation]
+            request = dict(id=peer, game=card["id"], nick="Lime")
+            card["version"] = "1.16.5"
+            for entry in (request, dict(request, mid=invitation["id"])):
+                with self.assertRaisesRegex(ValueError, "1.16.5"):
+                    panel.desktop.perform("join", entry)
+            net.worker.submit.assert_not_called()
+            card["version"] = "1.20.1"
+            net.state["events"].append(dict(
+                peer=peer, id="4" * 32, game=card["id"], nick="Lime", kind="join",
+                sent=True, state="denied", created=0,
+            ))
+            panel.desktop.perform("join", dict(request, mid=invitation["id"]))
+            panel.desktop.remote_join.observe()
+            self.assertIsNotNone(panel.desktop.remote_join.pending)
+            net.worker.submit.assert_called_once_with("request", peer, card["id"], "Lime")
+            net.state["events"] = [dict(
+                peer=peer, id=mid, game=card["id"], nick="Lime", kind="join",
+                sent=True, state="accepted", host="friend.e4mc.link", created=0,
+            )]
+            join = panel.desktop.remote_join
+            self.enterContext(patch("tl_profile.settings", return_value=(str(root), "")))
+            try:
+                join.observe()
+                self.assertIsNotNone(join.dialog)
+                self.assertFalse(join.download.isEnabled())
+                net.worker.submit.assert_called_with("packRequest", peer, mid, join.token)
+                net.state["packResult"] = dict(id=join.token, mods=[["add-on.jar", "a" * 128, False]], env=join_compat.requirements())
+                join.observe()
+                self.wait_for_profiles(join)
+                self.assertEqual(join.mods.item(0).checkState(), Qt.Unchecked)
+                self.assertTrue(join.download.isEnabled())
+                self.assertEqual(join.profiles.currentData(), profile)
+                self.assertEqual(join.local.text(), "Играть")
+                self.assertTrue(join.local.isEnabled())
+                self.assertIsNone(panel.desktop.client.process)
+                with (
+                    patch("game_client.prepare", return_value=["java", "--quickPlayMultiplayer", "friend.e4mc.link"]) as prepare,
+                    patch("game_client.launch") as launch,
+                ):
+                    join.local.click()
+                    join.local.click()
+                    for _ in range(50):
+                        self.wait(20)
+                        if launch.called:
+                            break
+                    prepare.assert_called_once_with(profile, "Lime", "friend.e4mc.link", mc.DEFAULT)
+                    launch.assert_called_once()
+                    self.assertEqual(launch.call_args.args[0], profile)
+                    self.assertEqual(launch.call_args.args[1][-1], "friend.e4mc.link")
+                    self.assertIsNone(join.dialog)
+                # The host can withdraw approval while Java and mods are being checked.
+                join.show(peer, mid)
+                net.state["packResult"] = dict(id=join.token, mods=[], env=join_compat.requirements())
+                join.observe()
+                self.wait_for_profiles(join)
+                join.profiles.setCurrentIndex(2)
+                self.assertFalse(join.local.isEnabled())
+                self.assertIn("1.21.1", join.profile_hint.text())
+                self.assertIn("1.20.1", join.profile_hint.text())
+                join.profiles.setCurrentIndex(1)
+                self.assertTrue(join.local.isEnabled())
+                join.job = "in-flight"
+                net.state["servers"].clear()
+                with patch("game_client.launch") as launch:
+                    join.start(join.job, (profile, [], "friend.e4mc.link"))
+                    launch.assert_not_called()
+                join.observe()
+                self.assertFalse(join.download.isEnabled())
+                self.assertFalse(join.local.isEnabled())
+            finally:
+                if join.dialog:
+                    join.dialog.reject()
+                net.worker = None
+                panel.close()
+                panel.deleteLater()
+                app.processEvents()
+                self.wait()
+
     def test_auto_connect_retry_and_manual_opt_out(self):
         app = QApplication.instance() or QApplication([])
         with (
@@ -438,6 +769,7 @@ class DesktopTests(unittest.TestCase):
             root = Path(tmp)
             game = root / "versions/Demo"
             (game / "mods").mkdir(parents=True)
+            mc.record(game, mc.DEFAULT)
             server = root / "server"
             server.mkdir()
             (server / "server.properties").write_text(
@@ -473,13 +805,18 @@ class DesktopTests(unittest.TestCase):
                 session.ping(True)
                 session.ping(True)
                 self.wait(180)
-                prepare.assert_called_once_with(game, "Lime")
+                prepare.assert_called_once_with(game, "Lime", game_client.LOCAL_SERVER, mc.DEFAULT)
                 launch.assert_called_once()
                 launch.return_value.poll.return_value = None
                 session.line(
                     "[Server thread/INFO] [minecraft/MinecraftServer]: Lime joined the game"
                 )
                 self.assertEqual(session.snapshot()["phase"], "joined")
+                session.phase = "launching"
+                session.line("[Server thread/INFO]: System chat: OtherLime joined the game")
+                self.assertEqual(session.phase, "launching")
+                session.line("[Server thread/INFO] [minecraft/MinecraftServer]: System chat: Lime joined the game")
+                self.assertEqual(session.phase, "joined")
                 session.reset()
                 session.plan("main", data)
                 session.server = proc
@@ -496,6 +833,86 @@ class DesktopTests(unittest.TestCase):
             ui.deleteLater()
             app.processEvents()
 
+    def test_offer_selected_mods_and_confirm_incoming_bundle(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = Library(Path.cwd() / "server", root / "library")
+            folder = root / "versions"
+            mods = folder / "Reef" / "mods"
+            mods.mkdir(parents=True)
+            for name in ("wind", "mapmod"):
+                (mods / (name + ".jar")).write_bytes(jar(name, "1"))
+            mc.record(folder / "Reef", mc.DEFAULT)
+            key = lib.add_pack(folder, "Reef")
+            lib.choose_mod(key, "friend", "wind.jar", False)
+            with patch.object(desktop, "Library", return_value=lib):
+                self.w = w = Panel(desktop=True, auto_network=False)
+            w.setAttribute(Qt.WA_DontShowOnScreen, True)
+            w.resize(1240, 880)
+            net = w.network
+            peer, ref = "a" * 64, "p" + "b" * 32
+            net.worker = Mock(output=queue.SimpleQueue())
+            net.state["people"] = {
+                peer: dict(friend=True, online=True, name="QAHost", seen=int(time.time())),
+                "c" * 64: dict(friend=True, online=False, name="Offline", seen=int(time.time())),
+            }
+            w.show()
+            try:
+                for _ in range(60):
+                    self.wait()
+                    if self.js("!!document.querySelector('.hero')"):
+                        break
+                self.js(f"act('sharePack:{key}')")
+                for _ in range(50):
+                    self.wait()
+                    if self.js("!!$('[data-a^=chooseRecipient]')"):
+                        break
+                self.js("$('[data-a^=chooseRecipient]').click()")
+                self.assertEqual(self.js("modal"), "recipient")
+                self.assertEqual(self.js("$$('[data-a^=offerTo]').length"), 1)
+                self.js("$('[data-a^=offerTo]').click()")
+                for _ in range(40):
+                    self.wait()
+                    if net.worker.submit.called:
+                        break
+                op, recipient, prepared = net.worker.submit.call_args.args
+                self.assertEqual((op, recipient), ("bundleOffer", peer))
+                title, size, pages, sources, runtime = prepared
+                self.assertEqual(runtime.wire(), join_compat.requirements())
+                self.assertEqual([p.name for p, _ in sources.values()], ["mapmod.jar"])
+                net.worker.submit.reset_mock()
+                net.state["bundles"] = [dict(
+                    id=ref, peer=peer, title=title, size=size, count=1, sent=False,
+                    runtime=runtime.wire(), runtimeLabel=runtime.label,
+                    state="pending", mods=invite_pack.decode_pages(pages), detail="",
+                )]
+                w.desktop.sync()
+                self.wait(180)
+                self.js("go('alerts')")
+                self.wait(200)
+                self.js("$('[data-a^=bundleView]').click()")
+                self.assertIn("mapmod.jar", self.js("$('#overlay').innerText"))
+                net.worker.submit.assert_not_called()
+                target = folder / "FKAE-test"
+                (target / "mods").mkdir(parents=True)
+                with patch("friend_packs.install", return_value=target) as install:
+                    self.js("$('[data-a^=bundleInstall]').click()")
+                    for _ in range(40):
+                        self.wait()
+                        if lib.pack_id(target):
+                            break
+                    install.assert_called_once()
+                self.assertTrue(lib.pack_id(target))
+                self.assertEqual(net.worker.submit.call_args_list[0].args[:3], ("bundleAccept", peer, ref))
+                net.worker.submit.assert_called_with("bundleComplete", ref, True, target.name)
+            finally:
+                net.worker = None
+                w.close()
+                w.deleteLater()
+                app.processEvents()
+                self.wait()
+
     def test_manage_assembly_without_switching_world_and_send_zip(self):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as tmp:
@@ -506,6 +923,7 @@ class DesktopTests(unittest.TestCase):
             for name in ("Alpine", "Forest"):
                 mods = folder / name / "mods"
                 mods.mkdir(parents=True)
+                mc.record(mods.parent, mc.DEFAULT)
                 (mods / "shared.jar").write_bytes(jar(name.lower(), "1"))
                 (mods / "oculus.jar").write_bytes(jar("oculus", "1"))
             a, b = [lib.add_pack(folder, title) for title in ("Alpine", "Forest")]
@@ -640,6 +1058,14 @@ class DesktopTests(unittest.TestCase):
                     self.assertEqual(
                         self.js("JSON.stringify(friendSelection().mods)"), "[0,1]"
                     )
+                    self.js("act('shareRole:1')")
+                    self.wait(160)
+                    self.js("$('[data-choice=\"0\"]').click()")
+                    self.wait(160)
+                    self.assertFalse(lib.prefs["packChoices"][a]["zip"]["oculus.jar"])
+                    self.assertTrue(lib.prefs["packChoices"][a]["friend"]["oculus.jar"])
+                    self.js("$('[data-choice=\"0\"]').click()")
+                    self.wait(160)
                     self.js("$('[data-a=packZip]').click()")
                     for _ in range(50):
                         self.wait()
@@ -715,6 +1141,51 @@ class DesktopTests(unittest.TestCase):
                     app.processEvents()
                     self.wait()
 
+    def test_custom_avatar_in_profile(self):
+        app = QApplication.instance() or QApplication([])
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        lib = Library(Path.cwd() / "server", tmp)
+        with patch.object(desktop, "Library", return_value=lib):
+            self.w = w = Panel(desktop=True, auto_network=False)
+        w.setAttribute(Qt.WA_DontShowOnScreen, True)
+        w.show()
+        try:
+            for _ in range(80):
+                self.wait()
+                if self.js("!!document.querySelector('.me')"):
+                    break
+            with patch("desktop.QFileDialog.getOpenFileName") as pick:
+                pick.return_value = ("design/assets/valley.png", "")
+                self.js("act('profile');$('#display').value='Lime';act('avatarPick')")
+                self.wait(250)
+                self.assertEqual(self.js("$('#avatar-picker .picked img')?.naturalWidth"), 128)
+                self.assertEqual(self.js("$('#display').value"), "Lime")
+                self.assertEqual(lib.prefs["avatar"], 0)
+                pick.return_value = ("", "")
+                self.js("act('avatarPick')")
+                self.wait()
+                self.assertEqual(self.js("avatar"), "picked")
+                self.js("act('skin:3');$('#avatar-picker .skin').click();act('saveprofile')")
+                self.wait(250)
+            self.assertEqual(self.js("$('.me img')?.naturalWidth"), 128)
+            saved = lib.prefs["avatar"]
+            self.assertEqual(self.js("$('.me img').src"), saved)
+            self.js("act('profile');act('skin:2');act('close')")
+            self.wait(200)
+            self.js("act('profile');$('#nickname').value='Player';act('saveprofile')")
+            self.wait(250)
+            self.assertEqual(lib.prefs["avatar"], saved)
+            self.assertEqual(lib.prefs["nick"], "Player")
+            self.js("act('profile');act('skin:5');act('saveprofile')")
+            self.wait(250)
+            self.assertEqual(lib.prefs["avatar"], 5)
+            self.assertTrue(self.js("!!$('.me .face svg')"))
+        finally:
+            w.close()
+            w.deleteLater()
+            app.processEvents()
+            self.wait()
+
     def test_real_panel_navigation_and_data(self):
         app = QApplication.instance() or QApplication([])
         with (
@@ -789,6 +1260,10 @@ class DesktopTests(unittest.TestCase):
                 version_dir = Path(tmp) / "Игра" / "versions"
                 mods = version_dir / "Forge Test" / "mods"
                 mods.mkdir(parents=True)
+                (mods.parent / "Forge Test.json").write_text(json.dumps({
+                    "javaVersion": {"majorVersion": 25.0},
+                    "libraries": [{"name": "net.minecraftforge:forge:26.3-66.1.9:universal"}],
+                }))
                 (mods / "test.jar").write_bytes(jar("test", "1"))
                 with (
                     patch.object(tl_profile, "PREFS", Path(tmp) / "launcher.json"),
@@ -815,11 +1290,13 @@ class DesktopTests(unittest.TestCase):
                     self.js("$('#overlay [data-a^=packNew]').click()")
                     self.wait(220)
                     self.assertEqual(self.js("$('#title').value"), "Forge Test")
+                    self.assertIn("Forge 66.1.9", self.js("$('#pack-preview').textContent"))
                     self.assertTrue(self.js("!!$('[data-pack-mod]:checked')"))
                     with patch.object(w.desktop, "work") as work:
                         self.js("act('saveworld')")
                         self.wait(200)
                         self.assertEqual(work.call_args.args[1].args[-1]["mods"], [0])
+                        self.assertEqual(work.call_args.args[1].args[-1]["runtime"], ["26.3", "Forge", "66.1.9", 25])
                     self.js("act('close')")
                     self.wait(180)
                     self.js("$('.pack-row .remove-link').click();act('close')")
@@ -831,8 +1308,21 @@ class DesktopTests(unittest.TestCase):
                     self.wait(220)
                     self.assertFalse(self.js("!!$('.pack-row')"))
                     self.assertTrue((mods / "test.jar").is_file())
-                    self.js("$('[data-a=addPack]').click()")
-                    self.wait(200)
+                    catalog = dict(
+                        checked=[{}], gameCount=1, failures=0, neo=True,
+                        rows=[dict(id="fabric", runtime=["26.3", "Fabric", "0.19.5", 25],
+                                   source="TLauncher", relay="6.2.3-fabric-modern")],
+                    )
+                    with patch("mc_catalog.catalog", return_value=catalog):
+                        self.js("$('[data-a=addPack]').click()")
+                        self.wait(250)
+                        self.assertIn("Fabric 0.19.5", self.js("$('#catalog-list').textContent"))
+                        self.js("act('catalogKind:2')")
+                        self.assertFalse(self.js("!!$('.catalog-row')"))
+                        self.js("act('catalogKind:1');$('.catalog-row').click()")
+                        self.assertEqual(self.js("$('#catalog-name').value"), "Fabric 26.3")
+                        self.js("act('catalogBack');act('packSource:1')")
+                        self.wait(200)
                     self.assertTrue(self.js("!!$('[data-a=\"packAdd:0\"]')"))
                     self.js("act('close')")
                     self.wait(200)

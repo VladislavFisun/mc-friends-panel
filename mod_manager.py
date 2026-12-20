@@ -28,7 +28,10 @@ from ui import box, card, label, row
 def add_jar(folder, src, local=True):
     if local and ms.minecraft_open():
         raise ValueError("Закройте Minecraft.")
-    ms.metadata(src)
+    import mc_runtime
+    runtime = mc_runtime.detect(folder.parent) if local else mc_runtime.server(folder.parent)
+    ms.metadata(src, runtime, "CLIENT" if local else "SERVER")
+    ms.plain(folder).mkdir(exist_ok=True)
     dest = ms.plain(folder) / ms.filename(src.name)
     if dest.exists() or dest.with_name(dest.name + ".disabled").exists():
         raise ValueError("Файл уже есть. Сначала сохраните прежнюю версию отдельно.")
@@ -316,7 +319,7 @@ class ModManager:
             self.report("Выберите профиль Forge.", True)
 
     def import_mod(self, local):
-        name, _ = QFileDialog.getOpenFileName(self.p, "Добавить мод Forge 1.20.1", "", "Forge (*.jar)")
+        name, _ = QFileDialog.getOpenFileName(self.p, "Добавить мод сервера", "", "Forge (*.jar)")
         if not name:
             return
         folder = (self.path / "mods") if local else files.MODS
@@ -357,9 +360,11 @@ class ModManager:
         chosen = [files.MODS / name for name in self.p.selected()]
 
         def check():
-            ms.inspect_mods(server, "SERVER")
-            ms.inspect_mods(chosen, "CLIENT")
-            return f"Проверены объявления Forge и обязательные зависимости. На сервере {len(server)}, у игроков {len(chosen)}. Перед игрой проверьте запуск."
+            import mc_runtime
+            runtime = mc_runtime.server(files.SERVER)
+            ms.inspect_mods(server, "SERVER", runtime=runtime)
+            ms.inspect_mods(chosen, "CLIENT", runtime=runtime)
+            return f"Проверены объявления модов и обязательные зависимости. На сервере {len(server)}, у игроков {len(chosen)}. Перед игрой проверьте запуск."
 
         self.task("Читаем зависимости Forge…", check)
 

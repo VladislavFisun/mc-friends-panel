@@ -8,7 +8,9 @@ import uuid
 from pathlib import Path
 
 import files
+import mc_install
 import modsync
+import mc_runtime as mc
 from tox_social import check
 
 
@@ -39,6 +41,7 @@ CLIENT = {
     "sodiumoptionsapi",
     "sound_physics_remastered",
     "waveycapes",
+    "tlskincape",
 }
 
 
@@ -50,7 +53,7 @@ def profiles(folder):
             if p.is_dir()
             and not p.is_symlink()
             and not p.is_junction()
-            and (p / "mods").is_dir()
+            and ((p / "mods").is_dir() or (p / (p.name + ".json")).is_file())
             and not (p / "mods").is_symlink()
             and not (p / "mods").is_junction()
         ),
@@ -60,6 +63,8 @@ def profiles(folder):
 
 def jars(profile, *, disabled=False):
     folder = modsync.plain(modsync.plain(profile) / "mods")
+    if not folder.exists() and (profile / (profile.name + ".json")).is_file():
+        return []
     check(folder.is_dir(), "Папка mods не найдена. Проверьте путь к сборке.")
     return sorted(
         (
@@ -74,34 +79,10 @@ def jars(profile, *, disabled=False):
 
 
 def compatibility(profile):
-    path = profile / (profile.name + ".json")
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > 4_000_000:
-        return ""
     try:
-        data = json.loads(path.read_text("utf-8-sig"))
-        version = data.get("inheritsFrom", "")
-        for item in data.get("libraries", []):
-            name = item.get("name", "")
-            if name.startswith(
-                (
-                    "net.fabricmc:fabric-loader:",
-                    "net.neoforged:neoforge:",
-                    "org.quiltmc:quilt-loader:",
-                )
-            ):
-                return "Для сервера нужен профиль Forge 1.20.1."
-            match = re.match(r"net\.minecraftforge:(?:forge|fmlloader):([\d.]+)-", name)
-            if match:
-                version = match[1]
-                break
-        if (
-            isinstance(version, str)
-            and re.fullmatch(r"\d+(?:\.\d+)+", version)
-            and version != modsync.GAME
-        ):
-            return f"В профиле Minecraft {version}. Сервер поддерживает Forge 1.20.1."
-    except (ValueError, AttributeError, TypeError):
-        pass
+        mc.detect(profile, legacy=False)
+    except (ValueError, OSError) as exc:
+        return str(exc)
     return ""
 
 
@@ -122,7 +103,7 @@ def describe_mod(path):
         ids, _ = modsync.metadata(path)
     except (ValueError, AttributeError, TypeError, RuntimeError):
         return dict(
-            name=path.name, kind="unknown", locked=True, hint="Нет данных Forge"
+            name=path.name, kind="unknown", locked=True, hint="Неизвестный формат мода"
         )
     client = bool(CLIENT.intersection(ids))
     return dict(
@@ -134,8 +115,17 @@ def describe_mod(path):
 
 def preview(profile):
     paths = jars(profile)
+    error = compatibility(profile)
+    rt = None if error else mc.detect(profile)
+    pin = profile / ".fkae-catalog.json"
+    catalogue = mc.read_json(pin) if pin.is_file() else {}
     return dict(
-        error=compatibility(profile),
+        relay=catalogue.get("relay", ""),
+        localOnly=catalogue.get("localOnly") is True and not mc_install.relay_263(rt),
+        canInstallRelay=catalogue.get("localOnly") is True and bool(mc_install.relay_263(rt)),
+        runtime=rt.wire() if rt else None,
+        runtimeLabel=rt.label if rt else "",
+        error=error,
         revision=revision(paths),
         mods=[describe_mod(f) for f in paths],
         disabled=[path.name for path in jars(profile, disabled=True)],
@@ -164,9 +154,26 @@ def editable_file(profile, name):
     return path
 
 
+def remove_jar(profile, name):
+    if modsync.minecraft_open():
+        raise ValueError("Закройте Minecraft.")
+    source = editable_file(profile, name)
+    folder = modsync.plain(profile / "removed-mods")
+    folder.mkdir(exist_ok=True)
+    target = folder / source.name
+    if target.exists() or target.is_symlink():
+        folder = folder / uuid.uuid4().hex
+        folder.mkdir()
+        target = folder / source.name
+    modsync.plain(source).rename(target)
+    return f"Мод перемещён в {target.relative_to(profile)}."
+
+
 def selected_files(profile, selection):
     error = compatibility(profile)
     check(not error, error)
+    if selection.get("runtime") is not None:
+        mc.Runtime.parse(selection["runtime"]).match(mc.detect(profile))
     return selected_paths(jars(profile), selection)
 
 
@@ -191,16 +198,16 @@ def selected_paths(paths, selection):
 def install(profile, selection, target):
     for path in selected_files(profile, selection):
         shutil.copy2(modsync.plain(path), target / path.name)
-    modsync.inspect_mods(list(target.glob("*.jar")), "SERVER")
+    modsync.inspect_mods(list(target.glob("*.jar")), "SERVER", runtime=mc.detect(profile))
 
 
-def export_zip(title, paths):
+def export_zip(title, paths, runtime=None):
     check(paths, "Отметьте хотя бы один мод для друга.")
-    modsync.inspect_mods(paths, "CLIENT")
+    modsync.inspect_mods(paths, "CLIENT", runtime=runtime)
     title = re.sub(r"[^\w .+-]", "_", title)[:52].strip(" .")
     target = files.OUT / f"FKAE-{title}-{uuid.uuid4().hex[:8]}.zip"
-    return files.write_mod_zip(paths, target)
+    return files.write_mod_zip(paths, target, runtime)
 
 
 def export_profile(profile, selection):
-    return export_zip(profile.name, selected_files(profile, selection))
+    return export_zip(profile.name, selected_files(profile, selection), mc.detect(profile))

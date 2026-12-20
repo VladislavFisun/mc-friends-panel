@@ -58,6 +58,29 @@ class ChainTests(unittest.TestCase):
     def denied(self):
         raise PermissionError("readonly")
 
+    def test_signed_runtime_follows_patch_to_next_cohost(self):
+        rt = w.mc.Runtime("1.21.1", "Vanilla", "1.21.1", 21)
+        registry = Directory(self.profile["registry"])
+        registry.write("hosts.json", w.sign(self.keys["Anna"], "hosts", self.world,
+                       members=self.members, main=self.main, revision=2, mods={}, artifacts={},
+                       runtime=rt.wire()))
+        source = self.root / "base"
+        source.mkdir()
+        (source / "eula.txt").write_text("eula=true")
+        (source / "server.jar").write_bytes(b"engine")
+        first = self.host("Boris", writer=False)
+        second = self.host("Vera", writer=False)
+        with (patch.object(w.sync.files, "SERVER", source),
+              patch("mc_install.java"), patch("mc_install.template", return_value=source)):
+            self.assertEqual(first.take("Boris", prepare=True)["runtime"], rt.wire())
+            (first.server / "world/house").write_bytes(b"new")
+            self.assertEqual(first.publish()["mode"], "patch")
+            self.assertEqual(second.take("Vera", prepare=True)["version"], 43)
+            self.assertEqual(w.mc.server(second.server), rt)
+            self.assertEqual((second.server / "world/house").read_bytes(), b"new")
+            self.assertEqual((second.server / "server.jar").read_bytes(), b"engine")
+            second.release()
+
     def first(self):
         b = self.host("Boris", writer=False)
         self.assertEqual(b.take("Boris")["version"], 42)

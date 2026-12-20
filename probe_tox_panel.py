@@ -1,6 +1,7 @@
 """Two real Qt panels and Tox workers on loopback. Never uses the user's profile."""
 
 import queue
+import sys
 import tempfile
 import threading
 import time
@@ -11,8 +12,56 @@ import files
 from desktop_state import Library
 from panel import Panel, QApplication, Qt
 from tox_directory import Worker
-from tox_native import Node, library
+from tox_native import FilePeer, Node, library
 from tox_social import check
+
+
+def check_bundle(panels, root, until):
+    import mc_runtime
+    from test_modsync import jar
+
+    host, guest = (p.desktop for p in panels)
+    source = root / "host/versions/Reef/mods"
+    source.mkdir(parents=True)
+    mc_runtime.record(source.parent, mc_runtime.DEFAULT)
+    destination = root / "guest/versions"
+    destination.mkdir(parents=True)
+    for name in ("reef", "wind", "local"):
+        (source / (name + ".jar")).write_bytes(jar(name, "1"))
+    key = host.library.add_pack(source.parent.parent, "Reef")
+    host.library.choose_mod(key, "friend", "local.jar", False)
+
+    def js(ui, script):
+        values = []
+        ui.page.runJavaScript(script, values.append)
+        until(lambda: values, timeout=5)
+        return values[0]
+
+    host.sync()
+    js(host, f"act('sharePack:{key}')")
+    until(lambda: js(host, "!!$('[data-a^=chooseRecipient]')"), timeout=10)
+    js(host, "$('[data-a^=chooseRecipient]').click(); $('[data-a^=offerTo]').click()")
+    until(lambda: any(o["state"] == "pending" for o in guest.net.state.get("bundles", [])), timeout=20)
+    check(not list(destination.iterdir()))
+    with (
+        patch.object(guest.tools, "versions", return_value=dict(path=str(destination), launcher="", revision=0)),
+        patch("modsync.minecraft_open", return_value=False),
+        patch("publish_mods.modrinth_version", side_effect=AssertionError),
+    ):
+        guest.sync()
+        js(guest, "go('alerts')")
+        until(lambda: js(guest, "!!$('[data-a^=bundleView]')"), timeout=5)
+        js(guest, "$('[data-a^=bundleView]').click()")
+        check(js(guest, "$$('.bundle-list .setting-row').length") == 2)
+        js(guest, "$('[data-a^=bundleInstall]').click()")
+        until(lambda: host.net.state["bundles"][0]["state"] not in ("pending", "accepted"))
+        check(host.net.state["bundles"][0]["state"] == "done", str(guest.net.state["bundles"]))
+        folder = guest.library.pack(guest.library.prefs["activePack"])
+        check(folder.parent == destination)
+        check({p.name for p in (folder / "mods").iterdir()} == {"reef.jar", "wind.jar"})
+        for path in (folder / "mods").iterdir():
+            check(path.read_bytes() == (source / path.name).read_bytes())
+        print("PASS private offer, preview, approval, Tox file transfer and isolated profile in two panels", flush=True)
 
 
 def run():
@@ -32,6 +81,10 @@ def run():
         ready.wait(timeout=10)
         for port, key in list(endpoints.values()):
             lib.tox_bootstrap(node.instance, b"127.0.0.1", port, key, None)
+
+    def local_files(node):
+        for port, key in list(endpoints.values()):
+            node.lib.tox_bootstrap(node.instance, b"127.0.0.1", port, key, None)
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -57,6 +110,7 @@ def run():
             patch("tox_tab.Worker", create),
             patch("tox_groups.groups", return_value=groups),
             patch.object(Node, "connect", local_bootstrap),
+            patch.object(FilePeer, "connect", local_files),
             patch(
                 "desktop.Library",
                 side_effect=libraries,
@@ -116,6 +170,9 @@ def run():
                 for p in panels:
                     p.desktop.home()
                     p.desktop.sync()
+                if "--bundle" in sys.argv:
+                    check_bundle(panels, root, until)
+                    return
                 sent = []
                 panels[0].desktop.page.runJavaScript(
                     f"""act('chat:{bk}'); $('#msg').value='Привет из панели';

@@ -6,6 +6,7 @@ import queue
 import re
 import sys
 import threading
+import time
 import traceback
 from datetime import datetime
 
@@ -21,8 +22,16 @@ from PySide6.QtWidgets import QApplication, QListWidgetItem, QMessageBox, QWidge
 from lesson import Training
 from ui import APP_ICON, APP_NAME, Interface
 
-VERSION = "Minecraft Java 1.20.1 · Forge 47.4.32"
+import mc_runtime
+VERSION = mc_runtime.DEFAULT.label
 LOCAL = "127.0.0.1:25565"
+LOG_TIME = r"(?:\[\d{2}:\d{2}:\d{2}\] )?"
+SERVER_INFO = LOG_TIME + r"\[Server thread/INFO\](?: \[[^\]]+\])?: "
+DOMAIN = re.compile(
+    LOG_TIME + r"(?:\[[^\]]+/INFO\] \[e4mc/[^\]]*\]|"
+    r"\[(?:Server thread|Netty (?:NIO |Server )?IO #\d+|[^\]]*e4mc[^\]]*)/INFO\])"
+    r": Domain assigned: ([a-z0-9.-]+\.e4mc\.link)\s*"
+)
 
 
 def worker(fn, *args):
@@ -39,6 +48,8 @@ class Panel(QWidget, Interface, Training):
         self.cloud = None
         self.network = None
         self.world_saved = False
+        self.flush_on_stop = False
+        self.local_port = 25565
         self.step = 0
         self.example_name = "Alex"
         self.proc = None
@@ -154,7 +165,7 @@ class Panel(QWidget, Interface, Training):
 
     @property
     def local_address(self):
-        return "127.0.0.1:25566" if self.in_cloud else LOCAL
+        return "127.0.0.1:25566" if self.in_cloud else f"127.0.0.1:{self.local_port}"
 
     def controls(self, *_):
         if self.building:
@@ -373,18 +384,18 @@ class Panel(QWidget, Interface, Training):
         )
 
     def copy_version(self):
-        self.copy(VERSION, "Версия игры и Forge скопирована.")
+        self.copy(mc_runtime.server(files.SERVER).label, "Версия игры скопирована.")
 
     def copy_invite(self):
         self.copy(
-            f"{VERSION}\nАдрес сервера: {self.host}\n"
+            f"{mc_runtime.server(files.SERVER).label}\nАдрес сервера: {self.host}\n"
             "Пришли мне свой ник для белого списка. В игре открой «Сетевая игра» → «Прямое подключение» и вставь адрес.\n"
             "После перезапуска адрес меняется. Не публикуй его.",
             "Приглашение скопировано. Отправьте его друзьям лично.",
         )
 
     def copy_mods(self):
-        self.copy(VERSION + "\n" + "\n".join(self.selected()), "Список отмеченных модов скопирован.")
+        self.copy(mc_runtime.server(files.SERVER).label + "\n" + "\n".join(self.selected()), "Список отмеченных модов скопирован.")
 
     def copy_path(self):
         self.copy(self.archive_list.selectedItems()[0].data(Qt.UserRole), "Путь к архиву скопирован.")
@@ -506,8 +517,11 @@ class Panel(QWidget, Interface, Training):
         try:
             if self.network:
                 self.network.before_start()
-            self.online = files.settings().get("online-mode") == "true"
-            self.proc = files.launch(self.public, port=25566 if self.in_cloud else 25565)
+            props = files.settings()
+            self.online = props.get("online-mode") == "true"
+            self.local_port = 25566 if self.in_cloud else files.local_port(props)
+            self.flush_on_stop = mc_runtime.game_number(mc_runtime.server(files.SERVER).game) >= (26,)
+            self.proc = files.launch(self.public, port=self.local_port)
             self.world_saved = False
         except Exception as e:
             self.note(str(e))
@@ -531,9 +545,13 @@ class Panel(QWidget, Interface, Training):
             self.desktop.client.line(data)
         if self.network:
             self.network.from_console(data)
-        if "ThreadedAnvilChunkStorage: All dimensions are saved" in data:
+        if re.fullmatch(SERVER_INFO + r"ThreadedAnvilChunkStorage: All dimensions are saved\s*", data):
             self.world_saved = True
-        found = re.search(r"\[e4mc/[^\]]*\]: Domain assigned: ([a-z0-9.-]+\.e4mc\.link)\s*$", data)
+        if self.stopping and self.flush_on_stop and re.fullmatch(
+            SERVER_INFO + r"System chat: Saved the game\s*", data
+        ):
+            self.world_saved = True
+        found = DOMAIN.fullmatch(data)
         if found and self.public and not self.stopping:
             self.host = found[1]
             if self.in_cloud:
@@ -541,7 +559,10 @@ class Panel(QWidget, Interface, Training):
             if self.ready:
                 self.check()
             self.controls()
-        if "[minecraft/DedicatedServer]: Done (" in data and not self.stopping:
+        if re.match(SERVER_INFO + r"Done \(", data):
+            if self.stopping:
+                self.finish_stop()
+                return
             self.ready = True
             self.send("whitelist list")
             self.check()
@@ -630,12 +651,20 @@ class Panel(QWidget, Interface, Training):
             if host:
                 self.results[i] = "Проверяем…"
                 self.pending.add(i)
-                worker(self.probe, self.generation, i, host, 25566 if self.in_cloud and not i else 25565)
+                worker(self.probe, self.generation, i, host, 25565 if i else self.local_port, files.SERVER)
         self.controls()
 
-    def probe(self, generation, i, host, port):
+    def probe(self, generation, i, host, port, server):
         try:
-            msg = mc_status.ping(host, port)
+            # Some releases log Done before the first status response is available.
+            for attempt in range(3):
+                try:
+                    msg = mc_status.ping(host, port, server=server)
+                    break
+                except (ConnectionError, EOFError):
+                    if i or attempt == 2:
+                        raise
+                    time.sleep(0.5 * (attempt + 1))
             self.events.put(("ping", (generation, i, True, msg)))
         except Exception as e:
             self.events.put(("ping", (generation, i, False, str(e))))
@@ -674,10 +703,22 @@ class Panel(QWidget, Interface, Training):
             return
         if self.network:
             self.network.hide_server()
+        ready = self.ready
         self.stopping = True
+        self.world_saved = False
         self.ready = False
         self.pending.clear()
         self.controls()
+        if ready:
+            self.finish_stop()
+        else:
+            # Some loaders ignore commands before Done. Bind the fallback to this process.
+            proc = self.proc
+            QTimer.singleShot(60000, lambda: self.stopping and self.proc is proc and self.send("stop"))
+
+    def finish_stop(self):
+        if self.flush_on_stop:
+            self.send("save-all flush")
         self.send("stop")
 
     def closeEvent(self, event):

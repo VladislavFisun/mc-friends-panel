@@ -50,28 +50,28 @@ def public_key(key):
     return key.public_key().public_bytes_raw().hex()
 
 
-def entry(path):
-    digest = ms.sha(path)
+def modrinth_version(digest, runtime=None):
+    if not isinstance(digest, str) or len(digest) != 128 or any(c not in "0123456789abcdef" for c in digest):
+        raise ValueError("Неверная контрольная сумма мода.")
     try:
         with ms.request("https://api.modrinth.com/v2/version_file/" + digest + "?algorithm=sha512") as r:
             version = json.load(r)
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            raise ValueError(
-                f"{path.name} отсутствует на Modrinth. Замените его официальным файлом или используйте ручной ZIP."
-            ) from e
+            raise ValueError("Этот файл не опубликован на Modrinth.") from e
         raise
-    if ms.GAME not in version["game_versions"] or "forge" not in version["loaders"]:
-        raise ValueError(f"{path.name} не отмечен для Forge {ms.GAME} на Modrinth.")
     with ms.request("https://api.modrinth.com/v2/project/" + version["project_id"]) as response:
         project = json.load(response)
-    if project.get("server_side") == "unsupported":
-        raise ValueError(f"{path.name} — клиентский мод. Установите его через «Мой профиль».")
-    if project.get("client_side") == "unsupported":
-        raise ValueError(f"{path.name} нужен только серверу. Снимите отметку с этого файла.")
+    game, loader = (runtime.game, runtime.loader) if runtime else (ms.GAME, "Forge")
+    if game not in version["game_versions"] or loader.lower() not in version["loaders"]:
+        raise ValueError(f"Файл не отмечен для {loader} {game} на Modrinth.")
+    return version, project
+
+
+def download_entry(version, digest):
     found = next((x for x in version["files"] if x["hashes"]["sha512"] == digest), None)
-    if not found or found["size"] != path.stat().st_size:
-        raise ValueError(f"Файл {path.name} не совпадает с версией на Modrinth.")
+    if not found or type(found["size"]) is not int or not 0 < found["size"] <= ms.MAX_JAR:
+        raise ValueError("Не удалось подтвердить размер и контрольную сумму файла Modrinth.")
     ms.valid_url(found["url"])
     return {
         "name": ms.filename(found["filename"]),
@@ -81,6 +81,22 @@ def entry(path):
         "version": version["version_number"],
         "project": version["project_id"],
     }
+
+
+def entry(path):
+    digest = ms.sha(path)
+    try:
+        version, project = modrinth_version(digest)
+        details = download_entry(version, digest)
+    except ValueError as exc:
+        raise ValueError(f"{path.name}: {exc}") from exc
+    if project.get("server_side") == "unsupported":
+        raise ValueError(f"{path.name} — клиентский мод. Установите его через «Мой профиль».")
+    if project.get("client_side") == "unsupported":
+        raise ValueError(f"{path.name} нужен только серверу. Снимите отметку с этого файла.")
+    if details["size"] != path.stat().st_size:
+        raise ValueError(f"Файл {path.name} не совпадает с версией на Modrinth.")
+    return details
 
 
 def build(paths, server, number, key, lookup=entry):

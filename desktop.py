@@ -29,10 +29,17 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 import desktop_packs
 import files
+import friend_packs
+import mc_runtime as mc
+import mc_install
+import mc_catalog
+import join_compat
 import mod_manager
 from desktop_admin import Management
 from desktop_client import ClientSession
-from desktop_state import Library, connect_drive, drive_configured
+from desktop_invite import RemoteJoin
+from desktop_voice import CallWindow
+from desktop_state import Library, connect_drive, drive_configured, make_avatar
 from tox_social import NICK, check, clean, labels
 
 
@@ -54,6 +61,8 @@ def document():
         + "\n"
         + (src / "common.js").read_text("utf8"),
         "APP": (src / "management.js").read_text("utf8")
+        + "\n"
+        + (src / "catalog.js").read_text("utf8")
         + "\n"
         + (src / "pack_editor.js").read_text("utf8")
         + "\n"
@@ -92,9 +101,15 @@ class Desktop(QObject):
     notice = Signal(str)
     finished = Signal(str, object)
     coverChosen = Signal(str)
+    avatarChosen = Signal(str)
+    profileSaved = Signal()
     packChoices = Signal(str)
     packReady = Signal(str)
+    catalogReady = Signal(str)
+    catalogProgress = Signal(str)
+    catalogLoaded = Signal(object)
     zipReady = Signal(str)
+    bundleProgress = Signal(str, str)
     allowNick = Signal(str)
 
     def __init__(self, panel, library=None, *, auto_network=True):
@@ -107,9 +122,18 @@ class Desktop(QObject):
         self.base = panel.cloud.original
         self.tools = Management(panel)
         self.client = ClientSession(self)
+        self.remote_join = RemoteJoin(self)
+        self.call = None
         self.archives = {}
+        self.catalog_rows = {}
+        self.catalog_loading = False
+        self.catalogLoaded.connect(self.catalog_loaded)
+        self.catalogProgress.connect(self.catalog_progress)
+        self.installing = None
+        self.bundleProgress.connect(self.bundle_progress)
         self.route = 0
         self.after_stop = None
+        self.pending_avatar = None
         self.last = None
         self.section = "servers" if "--tox" in sys.argv else "home"
         self.view = QWebEngineView(panel)
@@ -222,6 +246,9 @@ class Desktop(QObject):
                 dict(
                     id=active,
                     title="Общий мир",
+                    runtime=mc.server(files.SERVER).wire(),
+                    runtimeLabel=mc.server(files.SERVER).label,
+                    relay=bool(mc_install.relay_file(files.SERVER)),
                     art=prefs["cloudArt"]
                     if self.library.valid_art(prefs.get("cloudArt"))
                     else 0,
@@ -243,6 +270,8 @@ class Desktop(QObject):
             worlds=worlds,
             active=active,
             busy=p.busy,
+            bundles=state.get("bundles", []),
+            installing=self.installing[0] if self.installing else "",
             running=p.running,
             ready=p.ready,
             stopping=p.stopping,
@@ -269,21 +298,33 @@ class Desktop(QObject):
                 for e in state["events"]
             ],
             game=state["game"],
+            callOpen=self.call is not None,
+            sharing=bool(self.call and self.call.sharing),
+            micOn=bool(self.call and self.call.mic),
             audience=n.audience,
             available=bool(n.available() and state["key"]),
             reason=n.server_hint.text(),
         )
 
     def sync(self):
+        if self.call and (
+            self.call.worker is not self.net.worker
+            or (self.call.host == self.call.me and self.call.game != self.net.state["game"])
+            or (self.call.host != self.call.me and not self.remote_join.approved(self.call.host, self.call.ref))
+        ):
+            self.call.reject()
+        if self.call:
+            self.call.refresh_names()
         if self.p.screens.currentWidget() != self.view:
             return
+        self.remote_join.observe()
         data = json.dumps(self.snapshot(), ensure_ascii=False)
         if self.last != data:
             self.last = data
             self.changed.emit(data)
 
     def work(self, op, fn, description):
-        if op in ("packEdit", "zip"):
+        if op in ("packEdit", "zip", "bundleOffer", "bundleInstall"):
             check(
                 not self.p.busy and not self.p.stopping,
                 "Дождитесь завершения операции.",
@@ -310,6 +351,43 @@ class Desktop(QObject):
 
         threading.Thread(target=run, daemon=True).start()
 
+    def scan_catalog(self, refresh):
+        if self.catalog_loading:
+            return
+        self.catalog_loading = True
+
+        def run():
+            try:
+                result = mc_catalog.catalog(refresh)
+            except Exception as exc:
+                result = exc
+            self.catalogLoaded.emit(result)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def catalog_loaded(self, result):
+        self.catalog_loading = False
+        if isinstance(result, Exception):
+            self.catalogReady.emit(json.dumps({"error": str(result)}))
+            return
+        self.catalog_rows = {row["id"]: row for row in result["rows"]}
+        self.catalogReady.emit(json.dumps(mc_catalog.view(result)))
+
+    def catalog_progress(self, text):
+        self.p.busy = text + "…"
+        self.sync()
+
+    def add_profile(self, folder, name):
+        self.library.add_pack(folder, name)
+        if self.tools.index == 2:
+            self.manage(2)
+        else:
+            self.tools.index = None
+            self.p.stack.setCurrentIndex(0)
+            self.section = "packs"
+            self.route += 1
+        self.p.feedback("Сборка добавлена.")
+
     def preview_pack(self, key, request):
         profile = self.library.pack(key)
 
@@ -331,14 +409,49 @@ class Desktop(QObject):
     def done(self, op, result):
         self.p.busy = ""
         self.p.controls()
-        if isinstance(result, Exception):
+        if op == "catalogCreate":
+            try:
+                if isinstance(result, Exception):
+                    raise result
+                self.add_profile(result.parent, result.name)
+            except Exception as exc:
+                self.catalogReady.emit(json.dumps({"installError": str(exc)}))
+                self.notice.emit(str(exc))
+            else:
+                self.catalogReady.emit(json.dumps({"installed": result.name}))
+        elif op == "bundleInstall":
+            ref, worker, _ = self.installing
+            self.installing = None
+            success = not isinstance(result, Exception)
+            detail = result.name if success else str(result)
+            worker.submit("bundleComplete", ref, success, detail)
+            if success:
+                try:
+                    if not self.library.pack_id(result):
+                        self.library.add_pack(result.parent, result.name)
+                    self.notice.emit("Сборка установлена · " + detail)
+                except (OSError, ValueError) as exc:
+                    self.notice.emit(f"Профиль {detail} установлен. Добавьте его вручную. {exc}")
+            else:
+                self.notice.emit(detail)
+        elif isinstance(result, Exception):
             self.notice.emit(str(result))
+        elif op in ("javaReady", "relayReady"):
+            self.command(json.dumps({"op":"start", **result}))
+        elif op == "bundleOffer":
+            worker, peer, prepared = result
+            if worker is not self.net.worker:
+                self.notice.emit("Tox отключён. Повторите отправку.")
+            else:
+                worker.submit("bundleOffer", peer, prepared)
+                self.notice.emit("Отправляем предложение. Статус в уведомлениях.")
         elif op == "packEdit":
             self.tools.pack_revision += 1
             self.notice.emit(result)
         elif op == "zip":
-            self.archives[result.name] = result
-            self.zipReady.emit(result.name)
+            path = result[0]
+            self.archives[path.name] = result
+            self.zipReady.emit(path.name)
         elif op == "create":
             self.library.refresh()
             self.select(result)
@@ -385,6 +498,22 @@ class Desktop(QObject):
         prefs = lib.prefs
         if op == "init":
             self.last = None
+        elif op == "voice":
+            if not self.call:
+                check(n.worker and n.state["key"], "Подключитесь к Tox.")
+                ref = data.get("mid", "")
+                if key == n.state["key"]:
+                    card = n.published
+                    check(card and card["id"] == n.state["game"], "Опубликуйте сервер.")
+                else:
+                    check(self.remote_join.approved(key, ref), "Сначала получите допуск к игре.")
+                    card = n.state["servers"][key]
+                self.call = CallWindow(self, key, ref, card, LocalPage)
+            elif key and self.call.host != key:
+                raise ValueError("Сначала выйдите из текущей голосовой комнаты.")
+            self.call.showNormal()
+            self.call.raise_()
+            self.call.activateWindow()
         elif op == "manage":
             self.manage(key, world_mods=data.get("worldMods") is True)
         elif op == "leave":
@@ -393,12 +522,35 @@ class Desktop(QObject):
             self.p.stack.setCurrentIndex(0)
         elif op == "tool":
             self.tools.perform(data)
+        elif op == "catalogLoad":
+            self.scan_catalog(data.get("refresh") is True)
+        elif op == "catalogCreate":
+            try:
+                row = self.catalog_rows.get(key)
+                check(row is not None, "Обновите список версий.")
+                name = data["name"].strip()
+                mc_catalog.destination(lib.home, name)
+                def create_pack():
+                    try:
+                        return mc_catalog.create(lib.home, row, name, self.catalogProgress.emit)
+                    except Exception as exc:
+                        raise ValueError(f"Не удалось создать сборку. {exc}") from exc
+                self.work("catalogCreate", create_pack, "Готовим сборку…")
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.catalogReady.emit(json.dumps({"installError": str(exc)}))
         elif op == "packScan":
             folder = Path(self.tools.versions()["path"])
             choices = [
                 dict(name=name, added=lib.pack_id(folder / name))
                 for name in self.tools.profiles()
             ]
+            managed = mc_catalog.downloads(lib.home)
+            if managed != folder:
+                choices.extend(
+                    dict(name=name, managed=True, added="")
+                    for name in desktop_packs.profiles(managed)
+                    if not lib.pack_id(managed / name) and (managed / name / mc.MARKER).is_file()
+                )
             self.packChoices.emit(json.dumps(dict(path=str(folder), choices=choices)))
         elif op == "packAdd":
             folder = self.tools.versions()["path"]
@@ -406,16 +558,9 @@ class Desktop(QObject):
                 data["path"] == folder,
                 "Папка versions изменилась. Выберите сборку заново.",
             )
-            lib.add_pack(folder, data["name"])
-            if self.tools.index == 2:
-                self.manage(2)
-                p.feedback("Сборка добавлена.")
-                return
-            self.tools.index = None
-            self.p.stack.setCurrentIndex(0)
-            self.section = "packs"
-            self.route += 1
-            p.feedback("Сборка добавлена.")
+            if data.get("managed") is True:
+                folder = mc_catalog.downloads(lib.home)
+            self.add_profile(folder, data["name"])
         elif op == "packRemove":
             check(not p.busy, "Дождитесь завершения операции.")
             lib.remove_pack(key)
@@ -432,12 +577,14 @@ class Desktop(QObject):
             "packChoice",
             "friendMods",
             "packToggle",
+            "packDelete",
             "packJar",
             "packFolder",
             "packZip",
+            "packOffer",
         ):
             self.pack_action(op, key, data)
-        elif op == "worldZip":
+        elif op in ("worldZip", "worldOffer"):
             check(
                 self.tools.world_mods
                 and key == ("cloud" if p.in_cloud else self.active),
@@ -449,15 +596,23 @@ class Desktop(QObject):
                 len(jars) == len(chosen), "Список модов изменился. Обновите страницу."
             )
             title = "Общий мир" if p.in_cloud else lib.worlds[key]["title"]
-            self.work(
-                "zip",
-                partial(desktop_packs.export_zip, title, jars),
-                "Готовим ZIP для друга…",
-            )
+            self.share_mods(title, jars, data["peer"] if op == "worldOffer" else None, mc.server(files.SERVER))
+        elif op == "archiveOffer":
+            _, title, paths, revision, runtime = self.archives[data["name"]]
+            check(desktop_packs.revision(paths) == revision, "Моды изменились. Соберите ZIP заново.")
+            self.share_mods(title, paths, data["peer"], runtime)
+        elif op == "bundleInstall":
+            self.install_bundle(key)
+        elif op == "bundleStop":
+            if self.installing and self.installing[0] == key:
+                self.installing[2].set()
+            if n.worker:
+                n.worker.submit("bundleStop", key)
         elif op == "zipInstruction":
-            p.copy(files.FRIEND_STEPS, "Инструкция для друга скопирована.")
+            runtime = self.archives[data["name"]][4]
+            p.copy(files.instructions(runtime), "Инструкция для друга скопирована.")
         elif op in ("zipCopy", "zipFolder"):
-            path = self.archives.get(data["name"])
+            path = self.archives[data["name"]][0]
             check(
                 path and path.is_file() and not path.is_symlink(),
                 "Соберите ZIP заново.",
@@ -474,11 +629,19 @@ class Desktop(QObject):
         elif op == "profile":
             nick = clean(data["nick"].strip())
             avatar = data["avatar"]
-            check(type(avatar) is int and avatar in range(8))
+            if avatar == "saved":
+                avatar = prefs["avatar"]
+            elif avatar == "picked":
+                avatar = self.pending_avatar
+                check(avatar, "Выберите картинку ещё раз.")
+            else:
+                check(type(avatar) is int and avatar in range(8), "Выберите аватар.")
             display = data["display"].strip()
             lib.save(
                 nick=nick, avatar=avatar, display=clean(display, 22) if display else ""
             )
+            self.pending_avatar = None
+            self.profileSaved.emit()
             if nick != n.name.text():
                 n.name.setText(nick)
                 if n.worker:
@@ -497,11 +660,15 @@ class Desktop(QObject):
             lib.save(
                 favorites=[i for i in fav if i != key] if key in fav else [*fav, key]
             )
-        elif op == "coverPick":
+        elif op in ("coverPick", "avatarPick"):
+            title = "Выбрать аватар" if op == "avatarPick" else "Выбрать обложку"
             path, _ = QFileDialog.getOpenFileName(
-                p, "Выбрать обложку", "", "Изображения (*.png *.jpg *.jpeg *.webp)"
+                p, title, "", "Изображения (*.png *.jpg *.jpeg *.webp)"
             )
-            if path:
+            if path and op == "avatarPick":
+                self.pending_avatar = make_avatar(path)
+                self.avatarChosen.emit(self.pending_avatar)
+            elif path:
                 name = lib.add_cover(path)
                 self.sync()
                 self.coverChosen.emit(name)
@@ -553,13 +720,30 @@ class Desktop(QObject):
                     self.after_stop = task
                     p.stop()
             else:
-                self.work("create", task, "Готовим отдельную папку сервера…")
+                self.work("create", task, "Готовим сервер и проверяем Java. Первая установка может занять несколько минут…")
         elif op == "select":
             self.select(key)
             if self.tools.index in (1, 2, 3, 4):
                 p.navigate(self.tools.index)
         elif op == "start":
             self.idle()
+            server = lib.server(key)
+            runtime = mc.server(server)
+            if data["public"] and not mc_install.relay_file(server):
+                check(mc_install.relay_263(runtime), "Для этой сборки нет e4mc. Выберите запуск на ПК.")
+                def install_relay():
+                    mc_install.add_relay_263(runtime, server)
+                    return data
+                self.work("relayReady", install_relay, "Устанавливаем e4mc для этого мира…")
+                return
+            try:
+                mc_install.java(runtime.java, install=False)
+            except ValueError:
+                def install_java():
+                    mc_install.java(runtime.java)
+                    return data
+                self.work("javaReady", install_java, f"Загружаем Java {runtime.java}…")
+                return
             self.client.reset()
             if not self.client.plan(key, data):
                 return
@@ -617,6 +801,47 @@ class Desktop(QObject):
         else:
             self.social(op, key, data)
 
+    def share_mods(self, title, paths, peer, runtime):
+        if peer is None:
+            def export():
+                revision = desktop_packs.revision(paths)
+                path = desktop_packs.export_zip(title, paths, runtime)
+                return path, title, paths, revision, runtime
+
+            self.work("zip", export, "Проверяем зависимости и готовим ZIP для друга…")
+            return
+        worker = self.net.worker
+        friend = self.net.state["people"].get(peer, {})
+        check(worker and friend.get("friend") and friend.get("online"), "Выберите друга в сети.")
+        self.work(
+            "bundleOffer",
+            lambda: (worker, peer, friend_packs.prepare(title, paths, runtime)),
+            "Проверяем моды для отправки через Tox…",
+        )
+
+    def bundle_progress(self, ref, message):
+        if self.installing and self.installing[0] == ref:
+            self.p.busy = message
+            self.sync()
+
+    def install_bundle(self, ref):
+        worker = self.net.worker
+        offer = next((o for o in self.net.state.get("bundles", []) if o["id"] == ref), None)
+        check(worker and offer and not offer["sent"] and offer["state"] == "pending"
+              and offer["mods"], "Предложение уже недоступно.")
+        check(not self.p.busy and not self.p.stopping and not self.remote_join.job,
+              "Дождитесь завершения операции.")
+        root = self.tools.versions()["path"]
+        cancelled = threading.Event()
+        self.installing = ref, worker, cancelled
+        worker.submit("bundleAccept", offer["peer"], ref, cancelled)
+        self.work(
+            "bundleInstall",
+            partial(friend_packs.install, worker, root, offer, cancelled,
+                    partial(self.bundleProgress.emit, ref)),
+            "Готовим отдельный профиль Minecraft…",
+        )
+
     def pack_action(self, op, key, data):
         lib = self.library
         check(
@@ -626,23 +851,33 @@ class Desktop(QObject):
             "Откройте нужную сборку заново.",
         )
         profile = lib.pack(key)
-        if op == "packChoice":
-            lib.choose_mod(key, "friend", data["name"], data["checked"])
-        elif op == "friendMods":
-            lib.choose_mods(key, "friend", data)
-        elif op == "packZip":
-            self.work(
-                "zip",
-                partial(desktop_packs.export_profile, profile, data),
-                "Проверяем зависимости и готовим ZIP для друга…",
-            )
+        if op in ("packChoice", "friendMods"):
+            role = data.get("role", "friend")
+            check(role in ("zip", "friend"), "Выберите ZIP или отправку другу.")
+            if op == "packChoice":
+                lib.choose_mod(key, role, data["name"], data["checked"])
+            else:
+                lib.choose_mods(key, role, data)
+        elif op == "packDelete":
+            path = desktop_packs.editable_file(profile, data["name"])
+            if QMessageBox.question(
+                self.p, "Удалить мод из сборки?",
+                f"Переместить «{path.name}» из «{profile.name}» в папку removed-mods этой сборки?",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+            ) == QMessageBox.Yes:
+                self.work("packEdit", partial(desktop_packs.remove_jar, profile, path.name),
+                          "Перемещаем мод…")
+        elif op in ("packZip", "packOffer"):
+            self.share_mods(profile.name, desktop_packs.selected_files(profile, data),
+                            data["peer"] if op == "packOffer" else None, mc.detect(profile))
         elif op == "packFolder":
             desktop_packs.jars(profile)
+            (profile / "mods").mkdir(exist_ok=True)
             os.startfile(profile / "mods")
         elif op == "packJar":
             desktop_packs.jars(profile)
             name, _ = QFileDialog.getOpenFileName(
-                self.p, f"Добавить мод в {profile.name}", "", "Forge (*.jar)"
+                self.p, f"Добавить мод в {profile.name}", "", "Моды (*.jar)"
             )
             if name:
                 self.work(
@@ -676,7 +911,18 @@ class Desktop(QObject):
                 n.state["servers"].get(key, {}).get("id") == data["game"],
                 "Сеанс больше не виден.",
             )
+            join_compat.check_game(n.state["servers"][key]["version"])
+            mid = data.get("mid")
+            if mid:
+                check(any(
+                    event["peer"] == key and event["id"] == mid and event["kind"] == "invite"
+                    and not event["sent"] and event["state"] == "received" and event["game"] == data["game"]
+                    for event in n.state["events"]
+                ), "Приглашение истекло.")
+            self.remote_join.begin_request(key, data["game"], nick)
             n.worker.submit("request", key, data["game"], nick)
+        elif op == "joinPlay":
+            self.remote_join.show(key, data["mid"])
         elif op == "chat":
             n.worker.submit("chat", key, data["text"].strip())
         elif op == "read":

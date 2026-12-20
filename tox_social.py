@@ -91,7 +91,8 @@ class Frames:
                 and target == ""
             )
             or (
-                kind in ("info", "event", "ack", "offer", "withdraw")
+                kind in ("info", "event", "ack", "offer", "withdraw", "packAsk", "packPage",
+                         "jarAsk", "jarPeer", "jarReady", "voice", "rtc", "bundle")
                 and private
                 and target == self.id
             )
@@ -452,7 +453,6 @@ class Inbox:
                 r["sent"]
                 and r["kind"] == "join"
                 and r["state"] == "accepted"
-                and r["expiry"] > now
             ):
                 reply = self.db.execute(
                     "SELECT data FROM event WHERE peer=? AND NOT sent AND kind='reply' AND json_extract(data,'$.ref')=?",

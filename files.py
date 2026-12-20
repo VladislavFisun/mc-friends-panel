@@ -7,6 +7,19 @@ import zipfile
 import json
 import uuid
 import hashlib
+import os
+
+
+def io_path(path):
+    """Use the Windows extended namespace for deep file operations, never for JVM arguments."""
+    if os.name != 'nt':
+        return path
+    value = os.path.abspath(path)
+    if value.startswith('\\\\?\\'):
+        return Path(value)
+    if value.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + value[2:])
+    return Path('\\\\?\\' + value)
 
 ROOT = Path(__file__).resolve().parent
 SERVER = ROOT / 'server'
@@ -43,7 +56,16 @@ def settings(server=None):
                 if '=' in line and not line.startswith('#'))
 
 
+def local_port(props):
+    value = props.get('server-port', '25565')
+    if not re.fullmatch('[1-9][0-9]{0,4}', value) or int(value) > 65535:
+        raise ValueError('Укажите server-port от 1 до 65535 в server.properties.')
+    return int(value)
+
+
 def launch(public, server=None, port=25565):
+    import mc_install
+    import mc_runtime as mc
     server = server or SERVER
     config = server/'config/e4mc/e4mc.toml'
     props = settings(server)
@@ -53,17 +75,27 @@ def launch(public, server=None, port=25565):
     for key, value in required.items():
         if props.get(key) != value:
             raise ValueError(f'В server.properties требуется {key}={value}')
-    if not (server/'mods'/RELAY).is_file():
-        raise FileNotFoundError(f'Верните {RELAY} из tools в server/mods')
-    conf, count = re.subn(r'(?m)^hostEnabled = (true|false)$',
-                          'hostEnabled = ' + str(public).lower(), config.read_text('utf8'))
-    if count != 1:
-        raise ValueError('Проверьте hostEnabled в config/e4mc/e4mc.toml')
-    config.write_text(conf, 'utf8')
-    return subprocess.Popen([JAVA, '@user_jvm_args.txt',
-        f'@libraries/net/minecraftforge/forge/{VERSION}/win_args.txt', 'nogui'],
+    rt = mc.server(server)
+    relay = mc_install.relay_file(server)
+    adapter = mc_install.relay_arguments(rt, relay)
+    if relay:
+        conf, count = re.subn(r'(?m)^hostEnabled = (true|false)$',
+                              'hostEnabled = ' + str(public).lower(), config.read_text('utf8'))
+        if count != 1:
+            raise ValueError('Проверьте hostEnabled в config/e4mc/e4mc.toml')
+        config.write_text(conf, 'utf8')
+    elif public:
+        raise ValueError(f'Нет совместимого e4mc для {rt.label}. Доступен запуск на этом ПК.')
+    entry = mc_install.launcher(rt)
+    if not (server / entry).is_file():
+        raise ValueError(f'Не найден сервер {rt.label}. Проверьте установку.')
+    binary = mc_install.java(rt.java, install=False)
+    if relay and mc_install.forge18(rt):
+        entry = mc_install.forge18_args(server, entry, relay)
+    args = ['@' + entry] if entry.endswith('.txt') else ['-jar', entry]
+    return subprocess.Popen([binary, '@user_jvm_args.txt', *adapter, *args, 'nogui'],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        cwd=server, creationflags=subprocess.CREATE_NO_WINDOW,
+        cwd=server.resolve(), creationflags=subprocess.CREATE_NO_WINDOW,
         text=True, encoding='utf8', errors='replace', bufsize=1)
 
 
@@ -89,7 +121,7 @@ def backup():
                 rel = f.relative_to(SERVER)
                 if rel.parts[0] in ('world','config','defaultconfigs','mods','kubejs','scripts',
                                      'server.properties','ops.json','whitelist.json','banned-ips.json',
-                                     'banned-players.json','user_jvm_args.txt') and f.name != 'session.lock':
+                                     'banned-players.json','user_jvm_args.txt','fkae-runtime.json') and f.name != 'session.lock':
                     z.write(f, rel)
             if SERVER == ROOT / 'server' and (ROOT / 'cloud-local/packs/fkae.json').is_file():
                 from publish_mods import matching_release
@@ -146,6 +178,13 @@ FRIEND_STEPS = (
 )
 
 
+def instructions(runtime):
+    if runtime is None:
+        return FRIEND_STEPS
+    return (runtime.label + "\r\n1. Создай отдельный профиль с указанными версиями игры и загрузчика. "
+            "Запусти его один раз и закрой игру.\r\n" + FRIEND_STEPS.split("\r\n", 1)[1])
+
+
 def pack(jars):
     allowed = set(common_jars())
     if any(f not in allowed for f in jars):
@@ -153,7 +192,7 @@ def pack(jars):
     return write_mod_zip(jars, OUT / f'Friends-Forge-{VERSION}.zip')
 
 
-def write_mod_zip(jars, target):
+def write_mod_zip(jars, target, runtime=None):
     target.parent.mkdir(exist_ok=True, parents=True)
     temp = target.with_suffix('.tmp')
     try:
@@ -168,6 +207,8 @@ def write_mod_zip(jars, target):
                     'https://files.minecraftforge.net/net/minecraftforge/forge/index_1.20.1.html\r\n\r\n'
                     f'{FRIEND_STEPS}\r\n\r\n'
                     f'Общих модов: {len(jars)}\r\n' + '\r\n'.join(f.name for f in jars))
+            if runtime:
+                info = instructions(runtime) + '\r\n\r\n' + '\r\n'.join(f.name for f in jars)
             z.writestr('README.txt', info.encode('utf-8-sig'))
         temp.replace(target)
     finally:

@@ -103,7 +103,7 @@ class ConsoleCloudSteps:
                     hint = f"Версия TLauncher — {cloud.session.installed.name}. " + hint
             else:
                 status, hint = (
-                    "Запуск Forge",
+                    "Запуск сервера",
                     "Дождитесь загрузки мира, затем подключитесь по адресу из шага 4.",
                 )
         elif p.running:
@@ -412,7 +412,7 @@ class CloudTab:
                 if p.ready
                 else "Идёт сохранение мира…"
                 if p.stopping
-                else "Запускаем Forge…"
+                else "Запускаем сервер…"
             )
             if self.live
             else "Проверьте локальную копию перед освобождением сеанса."
@@ -496,7 +496,7 @@ class CloudTab:
             return
         msg = {
             "status": "Сверяем снимок и журналы сохостов…" if self.shared else "Проверяем GitHub и Google Drive…",
-            "take": "Получаем мир, моды и настройки. Проверяем Forge…",
+            "take": "Получаем мир, моды и настройки. Проверяем версию сервера…",
             "copy": "Устанавливаем копию мира и сборку в TLauncher…",
             "pack": "Загружаем сборку на Google Drive и проверяем файлы…",
             "publish": "Загружаем мир и проверяем копию. Дождитесь завершения…",
@@ -526,10 +526,10 @@ class CloudTab:
                     if op == "take":
                         game = tl_profile.save(root, exe) if install else None
                         if self.shared:
-                            sync.prepare(s.node, initial_nick=None)
+                            state = s.take(name, archive, game, prepare=True)
                         else:
                             sync.prepare(s.node)
-                        state = s.take(name, archive, game)
+                            state = s.take(name, archive, game)
                     elif op == "copy":
                         state = s.copy_latest(tl_profile.save(root, exe))
                     elif op == "pack":
@@ -588,7 +588,7 @@ class CloudTab:
         )
         text = {
             "status": "Снимок и журналы проверены." if self.shared else "Подключены GitHub и Google Drive.",
-            "take": "Мир получен. Запуск Forge…",
+            "take": "Мир получен. Запуск сервера…",
             "copy": "Копия установлена. Выберите новую версию в TLauncher и откройте «Одиночная игра».",
             "pack": "Сборка проверена и опубликована. Она доступна при следующем получении мира.",
             "publish": "Копия проверена. Теперь мир может получить другой хост.",
@@ -609,8 +609,11 @@ class CloudTab:
         if op == "take":
             self.history.reset_selection()
             self.switch(True)
-            p.modes.button(0 if self.public.isChecked() else 1).setChecked(True)
-            p.public = self.public.isChecked()
+            import mc_install
+            p.public = self.public.isChecked() and bool(mc_install.relay_file(self.session.server))
+            p.modes.button(0 if p.public else 1).setChecked(True)
+            if self.public.isChecked() and not p.public:
+                p.note("У этой сборки нет e4mc. Общий мир запускается только на этом ПК.")
             p.start()
             if not p.running:
                 self.switch(False)

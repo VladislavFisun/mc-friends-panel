@@ -21,8 +21,9 @@ function versionDialog(adding = false) {
     adding ? "addPack" : "versions",
     heading(
       adding ? "Добавить сборку" : "Папка с версиями",
-      "Укажите versions или папку Minecraft. Выберите сборку с папкой mods в списке ниже.",
+      adding ? "" : "Укажите versions или папку Minecraft.",
     ) +
+      (adding ? catalogTabs(1) + '<p class="copy">Выберите установленный профиль из папки versions.</p>' : "") +
       input("Путь к папке", "versionPath", state.versions.path, 1024) +
       buttons(
         toolBtn("versionsPick", "Обзор…", "folder") +
@@ -62,8 +63,8 @@ function showChoices(data) {
       ? '<div class="pack-list">' +
         choices.choices
           .map(
-            ({ name, added }, i) =>
-              `<div class="setting-row">${ic("layers", 17)}<span class="grow">${esc(name)}</span>${
+            ({ name, added, managed }, i) =>
+              `<div class="setting-row">${ic("layers", 17)}<span class="grow">${esc(name)}${managed ? " · F.K.A.E" : ""}</span>${
                 added
                   ? btn("packInfo:" + added, "В сборках", "quiet")
                   : btn("packAdd:" + i, "Добавить сборку", "soft small")
@@ -71,7 +72,7 @@ function showChoices(data) {
           )
           .join("") +
         "</div>"
-      : '<p class="copy">Профили не найдены. Проверьте путь и наличие папки versions → Название сборки → mods.</p>');
+      : '<p class="copy">Профили не найдены. Проверьте путь к папке versions или скачайте новую сборку.</p>');
 }
 function packRows() {
   const list = packs().filter((p) => matches(p.title + " " + p.path));
@@ -81,7 +82,7 @@ function packRows() {
       : emptyBlock(
           "layers",
           "Добавьте первую сборку",
-          "Нажмите «Добавить сборку» и выберите профиль из папки versions.",
+          "Скачайте версию с e4mc или добавьте профиль из папки versions.",
         );
   return list
     .map(
@@ -160,6 +161,8 @@ function showPreview(data) {
     )
     .join("");
   box.innerHTML =
+    (result.runtimeLabel ? '<p class="copy"><b>' + esc(result.runtimeLabel) + '</b> · ' +
+      (result.localOnly ? 'только на этом ПК' : result.canInstallRelay ? 'e4mc установится при запуске для друзей' : result.relay ? 'e4mc ' + esc(result.relay) : 'при первом создании сервер загрузится из сети') + '</p>' : "") +
     (result.error ? `<p class="copy remove-link">${esc(result.error)}</p>` : "") +
     (selectable
       ? '<p class="copy">На сервер попадут отмеченные моды. Оставьте моды для общего мира и их зависимости. Графику и интерфейс можно оставить в игре. Выбор запоминается для этой сборки.</p>'
@@ -175,6 +178,7 @@ function serverSelection() {
   return {
     id: packPreview.id,
     revision: packPreview.revision,
+    runtime: packPreview.runtime,
     mods: $$("[data-pack-mod]:checked").map((el) => +el.dataset.packMod),
   };
 }
@@ -184,7 +188,7 @@ function updateModCount(save = false) {
   if (count)
     count.textContent = selection.mods.length
       ? "На сервере · " + selection.mods.length + " из " + packPreview.mods.length
-      : "Без модов сборки · только e4mc";
+      : "Без модов сборки";
   if (save) send("serverMods", selection);
 }
 function coverGallery(preview = false) {
@@ -302,7 +306,7 @@ function managePage() {
       body =
         `<div class="action-row"><span class="grow">${live()}</span>${toolBtn("copy", "Копировать", "copy")}${btn("folder:logs", ic("folder", 15) + "Папка журналов", "soft small")}</div>
         <pre id="server-log" tabindex="0">${esc(m.log || "Ожидание запуска…")}</pre>
-        <form class="command-form" id="command-form"><input id="server-command" class="text-field" maxlength="1024" placeholder="Команда Forge, например list" ${state.ready ? "" : "disabled"}><button class="primary" ${state.ready ? "" : "disabled"}>Отправить</button></form>` +
+        <form class="command-form" id="command-form"><input id="server-command" class="text-field" maxlength="1024" placeholder="Команда сервера, например list" ${state.ready ? "" : "disabled"}><button class="primary" ${state.ready ? "" : "disabled"}>Отправить</button></form>` +
         note(m.hint);
       break;
     case 5:
@@ -336,7 +340,7 @@ function modsPage(m) {
     const num = m.server.filter((v) => v.shared).length;
     return (
       top +
-      `<div class="section-title"><div class="grow"><h2>Моды сервера</h2><small>${esc(local().title)} · Forge 1.20.1</small></div>${btn("folder:mods", ic("folder", 16) + "Папка", "soft small")}${toolBtn("import", "Добавить .jar", "plus", "primary small")}</div>` +
+      `<div class="section-title"><div class="grow"><h2>Моды сервера</h2><small>${esc(local().title)} · ${esc(local().runtimeLabel)}</small></div>${btn("folder:mods", ic("folder", 16) + "Папка", "soft small")}${toolBtn("import", "Добавить .jar", "plus", "primary small")}</div>` +
       report +
       note(
         "Здесь показаны файлы уже созданного мира. Галочка включает мод в архив для игроков. Если убрать её, мод продолжит работать на сервере. Для передачи откройте «Отправить другу».",
@@ -346,7 +350,7 @@ ${m.server.map((item, i) => `<label class="setting-row">${ic("package", 18)}<spa
 ${m.locked ? `<div class="setting-row">${ic("network", 18)}<span class="grow">${esc(m.locked)}</span><small>${ic("lock", 13)} Только сервер</small></div>` : ""}
 ${m.server.length || m.locked ? "" : note("Здесь появятся добавленные моды.")}</div>
 <div class="action-row">${toolBtn("inspect", "Проверить", "shield-check")}${toolBtn("modlist", "Копировать список", "copy")}${btn("modTab:2", ic("send", 15) + "Отправить другу", "primary small")}</div>` +
-      `<div class="setting-row publish-row"><div class="grow"><b>Обновления для друзей</b><small>${esc(m.release)}</small></div>${toolBtn("publish", "Опубликовать сборку", "cloud", "primary small")}</div>` +
+      (m.legacySync ? `<div class="setting-row publish-row"><div class="grow"><b>Обновления для друзей</b><small>${esc(m.release)}</small></div>${toolBtn("publish", "Опубликовать сборку", "cloud", "primary small")}</div>` : "") +
       pathButtons()
     );
   }
@@ -358,7 +362,7 @@ ${m.server.length || m.locked ? "" : note("Здесь появятся доба�
         "Выберите папку, из которой запускаете Minecraft. Здесь можно менять личные моды и шейдеры на своём ПК. Изменения не затрагивают мир. Для настройки сборки откройте раздел «Сборки».",
       ) +
       pathButtons() +
-      `<div class="section-title"><div class="grow"><h2>Профиль Forge</h2><small>${esc(m.profile)}</small></div>${toolBtn("choose", "Выбрать папку", "folder")}</div>` +
+      `<div class="section-title"><div class="grow"><h2>Профиль Minecraft</h2><small>${esc(m.profile)}</small></div>${toolBtn("choose", "Выбрать папку", "folder")}</div>` +
       (m.profiles.length
         ? `<div class="command-form"><select id="forge-profile" class="text-field">${selectLabel}${m.profiles.map((v, i) => `<option value="${i}" ${m.profile.endsWith("\\" + v) || m.profile.endsWith("/" + v) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>${toolBtn("profile", "Использовать")}${btn("addProfile", "Добавить сборку", "soft small")}</div>`
         : note("В выбранной папке versions не найдены профили с папкой mods.")) +
@@ -376,10 +380,9 @@ ${m.server.length || m.locked ? "" : note("Здесь появятся доба�
     top +
     report +
     subtitle("Отправить моды этого мира", "") +
-    note("Выберите файлы во вкладке «Моды мира». Для разовой передачи хватит ZIP и мессенджера.") +
     friendSteps() +
-    `<div class="action-row">${m.server.some((item) => item.shared) ? btn("worldZip", ic("archive", 15) + "Собрать ZIP", "primary small") : btn("modTab:0", "Выбрать моды мира", "soft small")}${btn("zipInstruction", "Скопировать инструкцию", "soft small")}</div>` +
-    subtitle("Автообновление через Google Drive", "") +
+    `<div class="action-row">${m.server.some((item) => item.shared) ? offerButton("world") + btn("worldZip", ic("archive", 15) + "Собрать ZIP", "soft small") : btn("modTab:0", "Выбрать моды мира", "soft small")}</div>` +
+    (m.legacySync ? subtitle("Автообновление через Google Drive", "") +
     note(m.key) +
     note(
       "Для постоянных обновлений опубликуйте список в «Моды мира». Передайте другу F.K.A.E-Sync.zip и инструкцию. Друг распаковывает архив, запускает FKAE-Sync.exe и выбирает отдельный профиль Forge. Канал обновлений общий для этого ПК.",
@@ -387,7 +390,7 @@ ${m.server.length || m.locked ? "" : note("Здесь появятся доба�
     `<div class="action-row">${toolBtn("bundle", "Показать ZIP", "folder")}${toolBtn("instruction", "Инструкция", "copy")}${toolBtn("link", "Ссылка на список", "link")}</div>` +
     subtitle("Разовая сборка", "") +
     note("Для Modrinth App можно подготовить профиль с шейдерами.") +
-    `<div class="action-row">${toolBtn("mrpack", "Собрать .mrpack", "package")}${btn("folder:share", "Открыть папку", "soft small")}</div>`
+    `<div class="action-row">${toolBtn("mrpack", "Собрать .mrpack", "package")}${btn("folder:share", "Открыть папку", "soft small")}</div>` : "")
   );
 }
 
@@ -400,13 +403,16 @@ function cloudPage(m) {
       : toolBtn("take", esc(m.take), "play", "primary small");
   return (
     `<div class="section-title"><h2 class="grow">Общий мир</h2>${toolBtn("refresh", "Статус", "refresh-cw")}${toolBtn("copy", "Адрес", "copy")}</div>` +
+    (m.runtimeLabel ? note(m.runtimeLabel) : "") +
     note(m.info) +
     note(m.detail) +
     (m.message ? note(m.message, "busy-note") : "") +
     (ready
       ? input("Имя хоста", "host-name", m.host, 24, m.shared ? "readonly" : "") +
         fieldToggle("public-option", "Открыть для друзей через e4mc", m.public) +
-        fieldToggle("client-option", "Установить сборку в TLauncher при запуске", m.install)
+        (m.legacyInstall
+          ? fieldToggle("client-option", "Установить сборку в TLauncher при запуске", m.install)
+          : note("Для игры на этом сервере выберите соответствующую сборку в своём лаунчере."))
       : "") +
     `<div class="action-row">${take}</div>` +
     pathButtons() +
@@ -461,7 +467,7 @@ function adminAction(op, id) {
       if (id === "take")
         return tool(id, null, {
           host: $("#host-name").value,
-          install: $("#client-option").checked,
+          install: $("#client-option")?.checked || false,
           public: $("#public-option").checked,
         });
       return tool(id);
@@ -483,12 +489,27 @@ function adminAction(op, id) {
     case "versions":
       return versionDialog();
     case "addPack":
-      return versionDialog(true);
+      catalogQuery = "";
+      catalogFilter = 0;
+      return catalogDialog();
+    case "packSource":
+      return +id ? versionDialog(true) : catalogDialog();
+    case "catalogRefresh":
+      return catalogDialog(true);
+    case "catalogBack":
+      return catalogDialog();
+    case "catalogKind":
+      catalogFilter = +id;
+      return renderCatalog();
+    case "catalogPick":
+      return catalogConfirm(+id);
+    case "catalogCreate":
+      return catalogStart(+id);
     case "packScan":
       return send("packScan");
     case "packAdd":
       if ($("#versionPath").value !== choices.path) return toast("Сначала сохраните новый путь.");
-      return send("packAdd", { path: choices.path, name: choices.choices[+id].name });
+      return send("packAdd", { path: choices.path, name: choices.choices[+id].name, managed: !!choices.choices[+id].managed });
     case "addProfile":
       return send("packAdd", { path: state.versions.path, name: m.profiles[+$("#forge-profile").value] });
     case "packNew":
@@ -503,24 +524,28 @@ function adminAction(op, id) {
     case "worldZip":
       return send("worldZip", { id: state.active });
     case "zipInstruction":
-      return send("zipInstruction");
+      return send("zipInstruction", { name: $("#overlay .dialog").dataset.archive });
     case "zipFolder":
     case "zipCopy":
       return send(op, { name: $("#overlay .dialog").dataset.archive });
     case "editPack":
     case "sharePack":
       return openEditor(id, op === "sharePack");
+    case "shareRole":
+      shareRole = +id === 1 ? "zip" : "friend";
+      return render();
     case "packZip":
-      return send("packZip", friendSelection());
+      return send("packZip", friendSelection(undefined, "zip"));
     case "selectVisibleMods":
     case "clearVisibleMods":
-      return send("friendMods", friendSelection(op === "selectVisibleMods"));
+      return send("friendMods", friendSelection(op === "selectVisibleMods", shareRole));
     case "packJar":
     case "packFolder":
       return send(op, { id: editorData.id });
+    case "gameDelete":
     case "gameToggle": {
       const { id: key, mods, disabled } = editorData;
-      return send("packToggle", { id: key, name: mods[+id]?.name || disabled[+id - mods.length] });
+      return send(op === "gameDelete" ? "packDelete" : "packToggle", { id: key, name: mods[+id]?.name || disabled[+id - mods.length] });
     }
     case "packRemove":
       return removePack(id);
@@ -562,6 +587,7 @@ document.addEventListener("change", (e) => {
     return send("packChoice", {
       id: editorData.id,
       name: mod.name,
+      role: shareRole,
       checked: e.target.checked,
     });
   }

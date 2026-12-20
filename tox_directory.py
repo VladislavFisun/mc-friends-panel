@@ -1,14 +1,21 @@
 """Network loop. Only the worker touches toxcore, signing keys and the inbox."""
 
+import json
 import queue
 import random
 import re
 import sqlite3
 import threading
 import time
+import zlib
 from pathlib import Path
 
+import invite_pack
+import join_compat
 import tox_groups
+from friend_packs import FriendPacks
+from tox_mod_files import ModFiles
+from voice_room import VoiceRoom
 from tox_native import Node, install, library
 from tox_social import (
     ADDRESS,
@@ -26,7 +33,8 @@ from tox_social import (
 
 def checked_card(body):
     check(set(body) == {"id", "title", "pack", "online", "limit", "version"})
-    check(body["version"] == "1.20.1" and re.fullmatch(HEX, body["id"]))
+    check(isinstance(body["version"], str) and re.fullmatch(join_compat.GAME_VERSION, body["version"]))
+    check(re.fullmatch(HEX, body["id"]))
     clean(body["title"], 48)
     clean(body["pack"], 48)
     check(
@@ -45,6 +53,8 @@ class Directory:
         self.clock = clock
         self.started = clock()
         self.frames = Frames(profile(home), node.name.decode())
+        self.voice_output = lambda *args: None
+        self.voice = VoiceRoom(self)
         self.inbox = Inbox(home / "social.db", node)
         self.groups = node.groups()
         check(
@@ -73,6 +83,12 @@ class Directory:
         self.next_hello = 0
         self.pending = None
         self.changed = 0
+        self.pack_pages = None
+        self.pack_runtime = join_compat.requirements()
+        self.pack_download = None
+        self.pack_result = None
+        self.mod_files = ModFiles(self)
+        self.bundles = FriendPacks(self)
         self.open_groups()
         self.save()
 
@@ -151,9 +167,10 @@ class Directory:
             if (group is None or group == g) and self.allowed(key):
                 self.send(g, "withdraw" if stop else "offer", data, p, key)
 
-    def publish(self, card, address, audience=None):
+    def publish(self, card, address, audience=None, pages=None, runtime=None):
         if card is None:
             if self.card:
+                self.voice.unpublish()
                 game = self.card["id"]
                 self.announce(stop=True)
                 self.inbox.close_game(game)
@@ -161,6 +178,8 @@ class Directory:
             self.invited.clear()
             self.audience = "public"
             self.host = ""
+            self.pack_pages = None
+            self.mod_files.stop_uploads()
             return
         audience = self.audience if audience is None else audience
         check(audience in ("public", "friends", "invite"))
@@ -184,6 +203,9 @@ class Directory:
         self.card = data
         self.audience = audience
         self.host = address
+        if pages is not None:
+            self.pack_pages = pages
+            self.pack_runtime = runtime or join_compat.requirements()
         self.changed = now
         self.pending = None
         self.announce()
@@ -275,6 +297,124 @@ class Directory:
         elif kind == "ack":
             self.inbox.ack(key, data, int(now))
             self.next_save = 0
+        elif kind == "packAsk":
+            self.offer_pack(key, data, g, p)
+        elif kind == "packPage":
+            self.receive_pack(key, data, now)
+        elif kind == "jarAsk":
+            self.mod_files.offer(key, data, g, p)
+        elif kind == "jarPeer":
+            self.mod_files.receive_peer(key, data, now)
+        elif kind == "jarReady":
+            self.mod_files.ready(key, data)
+        elif kind == "bundle":
+            self.bundles.receive(key, data, now)
+        elif kind == "voice":
+            self.voice.receive(key, data, now)
+        elif kind == "rtc":
+            self.voice.fragment(key, data)
+
+    def offer_pack(self, key, data, group, peer):
+        check(set(data) == {"ref", "id", "index"})
+        check(re.fullmatch(HEX, data["ref"]) and re.fullmatch(HEX, data["id"]))
+        index = data["index"]
+        check(self.approved_host(key, data["ref"]))
+        pages = self.pack_pages or []
+        check(type(index) is int and 0 <= index < max(1, len(pages)))
+        reply = dict(data, total=len(pages), page=pages[index] if pages else "")
+        if index == 0:
+            reply["env"] = self.pack_runtime
+        self.send(group, "packPage", reply, peer, key)
+
+    def approved_host(self, key, ref):
+        row = self.inbox.event(key, ref, 0)
+        return bool(
+            self.game and key not in self.inbox.blocked and self.allowed(key)
+            and row and row["kind"] == "join" and row["state"] == "accepted"
+            and json.loads(row["data"])["game"] == self.game
+        )
+
+    def approved_guest(self, key, ref):
+        row = self.inbox.event(key, ref, 1)
+        if not row or row["kind"] != "join" or row["state"] != "accepted":
+            return False
+        game = json.loads(row["data"])["game"]
+        return any(
+            who == key and card["id"] == game and seen + 180 > self.clock()
+            for who, card, seen in self.cards.values()
+        )
+
+    def request_pack(self, key, ref, token):
+        check(re.fullmatch(HEX, token))
+        snapshot = self.snapshot()
+        event = next(
+            (row for row in snapshot["events"] if row["peer"] == key and row["id"] == ref),
+            None,
+        )
+        if not event or not event.get("host"):
+            self.pack_download = None
+            self.pack_result = {"id": token, "error": "Хост завершил игру или отменил допуск."}
+            return
+        now = self.clock()
+        self.pack_result = None
+        self.pack_download = {
+            "peer": key, "ref": ref, "id": token, "pages": [], "total": None,
+            "version": snapshot["servers"][key]["version"],
+            "due": now, "deadline": now + 9,
+        }
+
+    def finish_pack(self, **result):
+        self.pack_result = dict(id=self.pack_download["id"], **result)
+        self.pack_download = None
+
+    def receive_pack(self, key, data, now):
+        job = self.pack_download
+        if not job or key != job["peer"] or data.get("id") != job["id"]:
+            return
+        index, total, page = data["index"], data["total"], data["page"]
+        check(data["ref"] == job["ref"] and type(index) is int)
+        if index != len(job["pages"]):
+            return
+        check(
+            type(total) is int
+            and 0 <= total <= invite_pack.MAX_PAGES
+            and (job["total"] is None or total == job["total"])
+            and isinstance(page, str) and len(page) <= ((invite_pack.PAGE_SIZE + 2) // 3) * 4
+        )
+        if not total:
+            self.finish_pack(error="Хост не опубликовал список модов для этой игры.")
+            return
+        if index == 0:
+            try:
+                join_compat.check_host(data.get("env"), job["version"])
+                job["env"] = data["env"]
+            except ValueError as exc:
+                self.finish_pack(error=str(exc))
+                return
+        job["total"] = total
+        job["pages"].append(page)
+        if len(job["pages"]) == total:
+            try:
+                rows = invite_pack.decode_pages(job["pages"])
+            except (ValueError, TypeError, zlib.error):
+                self.finish_pack(error="Не удалось проверить список модов хоста.")
+            else:
+                self.finish_pack(mods=rows, env=job["env"])
+        else:
+            job["deadline"] = now + 9
+
+    def poll_pack(self, now):
+        job = self.pack_download
+        if not job:
+            return
+        if now >= job["deadline"]:
+            self.finish_pack(error="Хост не ответил на запрос сборки. Обновите F.K.A.E на обоих ПК.")
+        elif now >= job["due"]:
+            job["due"] = now + 0.45
+            self.direct(
+                job["peer"], "packAsk",
+                {"ref": job["ref"], "id": job["id"], "index": len(job["pages"])},
+            )
 
     @property
     def game(self):
@@ -309,6 +449,7 @@ class Directory:
         now = self.clock()
         while self.node.events:
             self.process(self.node.events.popleft())
+        self.mod_files.tick(now)
         for g, due in list(self.hello_due.items()):
             if now >= due:
                 self.send(g, "hello", {})
@@ -320,9 +461,13 @@ class Directory:
                 if self.card and self.allowed(key):
                     self.send(g, "info", dict(self.card, query=request), p, key)
                 del self.replies[g, p]
+        self.voice.flush(now)
         if now < self.next_maintenance:
             return
         self.next_maintenance = now + 0.5
+        self.voice.tick(now)
+        self.poll_pack(now)
+        self.bundles.tick(now)
         self.open_groups()
         for (g, p), (_, peer, last) in list(self.routes.items()):
             if (
@@ -368,6 +513,8 @@ class Directory:
         return {
             "people": people,
             "events": events,
+            "packResult": self.pack_result,
+            "bundles": [o.view() for o in reversed(self.bundles.items.values()) if o.peer in people],
             "servers": cards,
             "game": self.game,
             "key": self.frames.id,
@@ -395,6 +542,15 @@ class Directory:
             self.next_hello = self.next_save = 0
         elif op == "publish":
             self.publish(*args)
+        elif op == "publishPack":
+            card, host, audience, required, optional, *extra = args
+            env = extra[0] if extra else join_compat.requirements()
+            runtime = join_compat.check_host(env, card["version"])
+            sources = {}
+            pages = invite_pack.encode_pages(invite_pack.manifest(required, optional, sources, runtime))
+            self.publish(card, host, audience, pages, env)
+            if self.game == card["id"]:
+                self.mod_files.sources = sources
         elif op == "chat":
             key, text = args
             self.inbox.message(key, "chat", {"text": text})
@@ -409,13 +565,32 @@ class Directory:
         elif op == "request":
             key, game, nick = args
             if game:
-                check(
-                    self.snapshot()["servers"].get(key, {}).get("id") == game,
-                    "Сеанс больше не виден.",
-                )
+                card = self.snapshot()["servers"].get(key, {})
+                check(card.get("id") == game, "Сеанс больше не виден.")
+                join_compat.check_game(card["version"])
             self.inbox.request(key, game, nick)
         elif op == "decide":
             self.inbox.decide(*args, game=self.game, host=self.host)
+        elif op == "packRequest":
+            self.request_pack(*args)
+        elif op == "modDownload":
+            self.mod_files.begin(*args)
+        elif op == "bundleOffer":
+            self.bundles.offer(*args)
+        elif op == "bundleAccept":
+            self.bundles.accept(*args)
+        elif op == "bundleStop":
+            self.bundles.stop(*args)
+        elif op == "bundleComplete":
+            self.bundles.complete(*args)
+        elif op == "voiceJoin":
+            self.voice.join(*args)
+        elif op == "voiceLeave":
+            if self.voice.token == args[0]:
+                self.voice.leave()
+        elif op == "voiceSignal":
+            if self.voice.token == args[0]:
+                self.voice.signal(*args[1:])
         elif op == "block":
             self.invited.discard(args[0])
             self.inbox.block(*args)
@@ -429,11 +604,15 @@ class Directory:
 
     def close(self):
         try:
+            for item in list(self.bundles.items.values()):
+                self.bundles.finish(item, "cancelled")
+            self.voice.leave()
             self.publish(None, "")
             self.broadcast("bye", {})
             self.node.tick()
             self.save()
         finally:
+            self.mod_files.close()
             self.inbox.db.close()
 
 
@@ -462,6 +641,7 @@ class Worker(threading.Thread):
                 library(), self.nickname, path.read_bytes() if path.exists() else None
             )
             directory = Directory(node, self.home, ids)
+            directory.voice_output = lambda *args: self.output.put(("voice", args))
             modsync.atomic(self.home / "settings.json", {"name": self.nickname})
             retry = refresh = 0
             prev = None

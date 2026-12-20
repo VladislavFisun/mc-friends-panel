@@ -233,10 +233,12 @@ def configure(data, forge, target):
     return data
 
 
-def install(root, client, world=None, number=None):
+def install(root, client, world=None, number=None, *, cancelled=lambda: False):
     """Stage next to versions. Never change an existing profile, even a previous import."""
     base, jar = base_version(root)
     forge = forge_libraries(root, jar)
+    if cancelled():
+        raise ValueError("Установка отменена.")
     ident = hashlib.sha256()
     for path in sorted(files.safe_files(client)):
         ident.update(path.relative_to(client).as_posix().encode() + b"\0" + hash_file(path).encode())
@@ -274,5 +276,7 @@ def install(root, client, world=None, number=None):
         (stage / (target.name + ".json")).write_text(
             json.dumps(data, ensure_ascii=False, indent=2), "utf8"
         )
+        if cancelled():
+            raise ValueError("Установка отменена.")
         stage.rename(target)
     return target

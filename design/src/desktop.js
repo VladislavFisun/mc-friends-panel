@@ -61,7 +61,7 @@ const live = () =>
     : state.ready
       ? "Сервер работает"
       : state.running
-        ? "Запуск Forge…"
+        ? "Запуск сервера…"
         : state.failed
           ? "Ошибка запуска"
           : "На этом ПК";
@@ -71,6 +71,7 @@ const remote = () =>
     id,
     remote: true,
     game: c.id,
+    version: c.version,
     title: c.title,
     pack: c.pack,
     online: c.online,
@@ -83,8 +84,8 @@ const active = (w) => w.remote || (w.id === state.active && state.running);
 const sessions = () => all().filter((w) => active(w));
 const summary = (w) =>
   w.remote
-    ? "1.20.1 " + dot + " " + esc(w.pack)
-    : "Forge 1.20.1 " + dot + " " + plural(w.mods.length, "мод", "мода", "модов");
+    ? esc(w.version) + " " + dot + " " + esc(w.pack)
+    : esc(w.runtimeLabel) + " " + dot + " " + plural(w.mods.length, "мод", "мода", "модов");
 const fav = (w) => state.prefs.favorites.includes(w.id);
 const star = (w, cls = "ghost") =>
   w.id === "cloud"
@@ -128,7 +129,7 @@ function rail() {
   const counters = {
     sessions: sessions().length,
     messages: friends().filter(unread).length,
-    alerts: pending().length + invites().length,
+    alerts: pending().length + invites().length + pendingBundles().length,
   };
   const nav = ([p, k, t]) =>
     btn(
@@ -138,12 +139,17 @@ function rail() {
       t,
     );
   const f = all().filter(fav);
+  const approved = state.events.filter(e => e.approved);
+  const room = state.callOpen ? "voice" : state.game ? "voice:" + state.key :
+    approved.length === 1 ? "voice:" + approved[0].peer + ":" + approved[0].id : "";
+  const voiceLabel = state.sharing ? "Идёт показ экрана" : state.micOn ? "Микрофон включён" : "Голосовая комната";
   $("#rail").innerHTML =
     `<div class="brand">${btn("page:home", logo + "<b>F.K.A.E</b>", "wordmark", "На главную")}${ib("nav", "panel-left", "Свернуть меню")}</div>
 ${btn("find", ic("search", 17) + "<span>Поиск</span><kbd>Ctrl K</kbd>", "nav find", "Быстрый поиск")}
 <nav><div class="nav-group">${groups.slice(0, 5).map(nav).join("")}</div><div class="rail-title">Общение</div>${groups.slice(5).map(nav).join("")}
+${room ? btn(room, ic(state.sharing ? "monitor-play" : "audio-lines") + "<span>" + voiceLabel + "</span>", "nav " + (state.callOpen ? "active" : ""), voiceLabel) : ""}
 ${f.length ? '<div class="rail-title">Избранное</div>' + f.map((w) => btn("world:" + w.id, desktopArt(w, "mini") + `<span>${esc(w.title)}</span>`, "nav fav", w.title)).join("") : ""}</nav>
-<div class="foot">${btn("manage:0", ic("sliders-horizontal") + "<span>Управление</span>", "nav " + (page === "manage" ? "active" : ""), "Управление сервером")}${btn("settings", ic("settings") + "<span>Настройки</span>", "nav", "Настройки")}${btn("profile", face(state.prefs.avatar, 33, state.network ? "online" : "offline") + `<span class="twoline"><b>${esc(state.prefs.nick || "Мой профиль")}</b><small>${net()}</small></span>` + ic("chevrons-up-down", 16), "me", "Мой профиль")}</div>`;
+<div class="foot">${btn("manage:0", ic("sliders-horizontal") + "<span>Управление</span>", "nav " + (page === "manage" ? "active" : ""), "Управление сервером")}${btn("settings", ic("settings") + "<span>Настройки</span>", "nav", "Настройки")}${btn("profile", myFace(state.prefs.avatar, 33, state.network ? "online" : "offline") + `<span class="twoline"><b>${esc(state.prefs.nick || "Мой профиль")}</b><small>${net()}</small></span>` + ic("chevrons-up-down", 16), "me", "Мой профиль")}</div>`;
 }
 function personRow(k, big = false) {
   const u = user(k),
@@ -163,7 +169,7 @@ function personRow(k, big = false) {
   return `<div class="userline ${big ? "big" : ""}">${btn("user:" + k, ava(k, big ? 40 : 34, true) + `<span class="twoline"><b>${person(k)} ${big ? "<small>#" + esc(u.tag) + "</small>" : ""}</b><small>${esc(state.servers[k]?.title) || (u.online ? "В сети" : "Не в сети")}</small></span>`, "who")}${unread(k) ? count(1) : ""}${action}</div>`;
 }
 function invitation(e) {
-  return `<section class="invite"><div class="inhead">${ic("mail", 15)}Приглашение<span class="grow"></span>${ib("dismiss:" + e.peer + ":" + e.id, "x", "Скрыть приглашение", "ghost", 15)}</div><p><strong>${person(e.peer)}</strong> зовёт в игру</p><b>${esc(e.title)}</b>${btn("world:" + e.peer, play + "Открыть", "small green")}<div class="isle"></div></section>`;
+  return `<section class="invite"><div class="inhead">${ic("mail", 15)}Приглашение<span class="grow"></span>${ib("dismiss:" + e.peer + ":" + e.id, "x", "Скрыть приглашение", "ghost", 15)}</div><p><strong>${person(e.peer)}</strong> зовёт в игру</p><b>${esc(e.title)}</b>${btn("acceptInvite:" + e.peer + ":" + e.id, play + "Принять", "small green")}<div class="isle"></div></section>`;
 }
 function sidebar() {
   const f = friends(),
@@ -176,10 +182,13 @@ function sidebar() {
 ${f.length ? list("В сети", on) + list("Не в сети", off) : `<div class="buddy"><span class="stack">${face(1, 38)}${face(4, 38)}${face(2, 38)}</span><b>Играйте вместе</b><p>${state.coverage.length ? "Найдите друзей по нику и пригласите их в свой мир." : networkHint()}</p>${btn("addfriends", ic("user-round-plus", 15) + "Найти друзей", "soft small")}</div>`}</div>
 <div class="connection"><i class="live ${state.network ? "" : "muted-dot"}"></i>${net()}<span class="grow"></span>${ic("signal", 16)}</div>`;
 }
+const hostLabel = (w) => w.remote
+  ? `<small class="host-name" title="${person(w.id)} #${user(w.id).tag}">Хост · <bdi>${person(w.id)}</bdi></small>`
+  : "";
 const row = (w) =>
-  `<div class="session entry">${btn("world:" + w.id, desktopArt(w, "thumb") + `<span class="twoline"><b>${esc(w.title)}</b><small>${summary(w)}${w.remote ? " · " + person(w.id) : ""}</small></span>`, "session-main")}<span class="ping">${active(w) ? '<i class="live"></i>' : ic("hard-drive", 16)}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span>${btn("world:" + w.id, "Открыть", "soft small")}</div>`;
+  `<div class="session entry">${btn("world:" + w.id, desktopArt(w, "thumb") + `<span class="twoline"><b>${esc(w.title)}</b>${hostLabel(w)}<small>${summary(w)}</small></span>`, "session-main")}<span class="ping">${active(w) ? '<i class="live"></i>' : ic("hard-drive", 16)}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span>${btn("world:" + w.id, "Открыть", "soft small")}</div>`;
 const card = (w) =>
-  `<article class="card entry">${btn("world:" + w.id, desktopArt(w, "cover") + `<span class="people-count">${active(w) ? '<i class="live"></i>' : ""}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span><span class="card-title">${esc(w.title)}</span><small>${summary(w)}</small>`, "cardbody")}${star(w, "star")}</article>`;
+  `<article class="card entry">${btn("world:" + w.id, desktopArt(w, "cover") + `<span class="people-count">${active(w) ? '<i class="live"></i>' : ""}${w.remote ? w.online + " / " + w.max : active(w) ? live() : "На ПК"}</span><span class="card-title">${esc(w.title)}</span>${hostLabel(w)}<small>${summary(w)}</small>`, "cardbody")}${star(w, "star")}</article>`;
 const listing = (list, cards = false) =>
   `<div class="${cards ? "cards" : "entries"}">${list.map(cards ? card : row).join("")}</div>`;
 function dashboard() {
@@ -210,7 +219,9 @@ function alerts() {
         e.state === "pending" && !e.sent
           ? btn("deny" + suffix, "Отклонить", "quiet") + btn("yes" + suffix, "Принять", "primary small")
           : e.approved
-            ? btn("copy" + suffix, ic("copy", 15) + "Адрес", "soft small")
+            ? btn("copy" + suffix, ic("copy", 15) + "Адрес", "soft small") +
+              ib("voice" + suffix, "audio-lines", "Голос и показ экрана") +
+              btn("joinPlay" + suffix, "Войти в игру", "primary small")
             : "";
       const what =
         e.kind === "friend"
@@ -222,7 +233,7 @@ function alerts() {
     })
     .join("");
   return (
-    invites().map(invitation).join("") + html ||
+    bundleRows() + invites().map(invitation).join("") + html ||
     emptyBlock("bell", "Уведомлений пока нет", "Здесь появятся приглашения, заявки и решения хостов.")
   );
 }
@@ -496,16 +507,37 @@ function settings() {
       link("manage:6", "book-open", "Справка", "Как настроить игру"),
   );
 }
+function myFace(value, size, status = "") {
+  if (typeof value === "number") return face(value, size, status);
+  return `<span class="face ${status}" style="--sz:${size}px"><img src="${esc(value)}" alt=""></span>`;
+}
+function avatarPicker(value) {
+  const preview = typeof value === "string"
+    ? btn("skin:" + avatar, myFace(value, 64), "skin", "Выбрать свою картинку")
+    : btn("avatarPick", ic("upload", 22), "avatar-placeholder", "Выбрать аватар из файла");
+  return preview + `<div>${btn("avatarPick", typeof value === "string" ? "Сменить картинку" : "Своя картинка", "soft small")}
+    <small>PNG, JPEG или WebP · до 24 МБ и 40 Мп</small></div>`;
+}
+function selectAvatar(value) {
+  avatar = value;
+  for (const el of $$("#overlay .skin")) {
+    const active = el.dataset.a === "skin:" + value;
+    el.classList.toggle("picked", active);
+    el.setAttribute("aria-pressed", String(active));
+  }
+}
 function profile() {
-  avatar = state.prefs.avatar;
+  avatar = typeof state.prefs.avatar === "string" ? "saved" : state.prefs.avatar;
   dialog(
     "profile",
-    heading("Мой профиль", "Ник виден в Tox. Имя и аватар хранятся на этом ПК.") +
-      `<div class="faces">${Array.from({ length: 8 }, (_, i) => btn("skin:" + i, face(i, 38), "skin " + (i === avatar ? "picked" : ""), "Аватар " + (i + 1))).join("")}</div>` +
-      input("Ник", "nickname", state.prefs.nick, 32) +
+    heading("Мой профиль", "Участники общих групп Tox видят ваш ник. Имя в приветствии и аватар видны только вам.") +
+      `<div id="avatar-picker">${avatarPicker(state.prefs.avatar)}</div>` +
+      `<div class="faces">${Array.from({ length: 8 }, (_, i) => btn("skin:" + i, face(i, 38), "skin", "Аватар " + (i + 1))).join("")}</div>` +
+      input("Ник для других игроков", "nickname", state.prefs.nick, 32) +
       input("Имя в приветствии", "display", state.prefs.display, 22) +
       buttons(btn("saveprofile", "Сохранить", "primary")),
   );
+  selectAvatar(avatar);
 }
 function find(peopleOnly) {
   dialog(
@@ -537,6 +569,7 @@ function hits(q) {
 function userView(k) {
   const u = user(k);
   if (!u) return closeModal();
+  sheet = k;
   dialog(
     "user",
     heading(person(k), "Профиль #" + u.tag) +
@@ -558,14 +591,18 @@ function worldView(id, part = 0) {
   slot = part;
   const playing = active(w),
     remote = w.remote;
+  const approval = remote && state.events.find((e) => e.peer === id && e.game === w.game && e.approved);
   const controls = remote
-    ? btn("join:" + id, "Запросить вход", "primary")
+    ? approval
+      ? btn("joinPlay:" + id + ":" + approval.id, "Войти в игру", "primary")
+      : btn("join:" + id, "Запросить вход", "primary")
     : playing
       ? btn("stop", ic("square", 14) + "Завершить", "soft") +
         (state.ready ? btn("invite", ic("user-round-plus", 16) + "Пригласить", "primary") : "")
       : btn("launch:" + id, play + "Запустить", "primary") +
         (id !== state.active ? btn("select:" + id, "Выбрать", "soft") : "");
-  let detail = pair("Версия", "Minecraft Java 1.20.1") + pair("Сборка", esc(w.pack || "Forge 47.4.32"));
+  let detail = pair("Версия", remote ? "Minecraft Java " + esc(w.version) : esc(w.runtimeLabel)) +
+    (w.pack ? pair("Сборка", esc(w.pack)) : "");
   if (remote)
     detail +=
       pair("Хост", btn("user:" + id, person(id) + " #" + user(id).tag, "quiet")) +
@@ -585,18 +622,21 @@ function worldView(id, part = 0) {
             ? link("privacy", "shield", "Видимость сервера", "Настроить приглашения и каталог")
             : "")
         : "") +
-      link("manage:4", "monitor", "Консоль", "Состояние запуска и журнал Forge");
+      link("manage:4", "monitor", "Консоль", "Состояние запуска и журнал сервера");
   else
     detail +=
       pair("Сохранение", w.saved ? "На этом ПК" : "При первом запуске") +
       link("rename:" + id, "pencil", "Оформление", "Изменить название и обложку");
   if (!remote && id !== "cloud" && (w.saved || playing))
     detail += link("clone:" + id, "folder-plus", "Создать из сессии", "Сделать независимую копию мира");
+  if (approval || (!remote && playing && state.game))
+    detail = link(approval ? "voice:" + id + ":" + approval.id : "voice:" + state.key,
+      "audio-lines", "Голосовая комната", "Говорить, слушать и показывать экран") + detail;
   if (part === 1)
     detail = remote
       ? pair("Сборка", esc(w.pack)) +
-        `<p class="copy">Описание передал хост. Список модов по сети не передаётся.</p>`
-      : pair("Загрузчик", "Forge 47.4.32") +
+        `<p class="copy">Описание передал хост. После одобрения входа панель проверит версию игры, загрузчик и моды.</p>`
+      : pair("Версия", esc(w.runtimeLabel)) +
         w.mods.map((name) => `<div class="modfile">${ic("package", 16)}${esc(name)}</div>`).join("") +
         (id === state.active ? buttons(btn("worldMods", "Моды этого мира", "soft")) : "");
   if (part === 2)
@@ -627,13 +667,14 @@ function confirmAccess(data) {
 function launch(id) {
   if (state.busy || state.running) return toast(state.busy || "Сначала завершите текущую сессию.");
   const w = world(id);
+  if (!w.runtime) return toast(w.runtimeLabel);
   const nick =
     state.prefs.gameNick || (/^[A-Za-z0-9_]{3,16}$/.test(state.prefs.nick) ? state.prefs.nick : "");
   dialog(
     "launch",
     heading(
       "Запуск · " + esc(world(id).title),
-      "Сервер останется скрытым в каталоге, пока вы сами не измените видимость.",
+      esc(w.runtimeLabel) + ". При первом запуске панель может скачать компоненты игры.",
     ) +
       (packs().length
         ? `<label class="caption">После запуска сервера<select id="game-profile">${selectLabel}
@@ -645,10 +686,14 @@ function launch(id) {
           )
           .join("")}</select></label>
         <div id="game-login" ${w.client ? "" : "hidden"}>${input("Игровой ник", "game-nick", nick, 16, 'placeholder="Ник в Minecraft"')}
-        <p class="copy">Панель дождётся готовности сервера и подключит вас по нику к 127.0.0.1:25565. Если сборка новая, сначала откройте её в TLauncher, пройдите начальную настройку Minecraft и закройте игру.</p></div>`
+        <p class="copy">Панель дождётся готовности сервера и подключит вас по нику к локальному порту мира. Перед запуском закройте Minecraft. Версии игры и загрузчика должны совпадать с сервером.</p></div>`
         : note("Для автоматического входа сначала добавьте сборку в разделе «Управление».")) +
       link("start:" + id + ":0", "hard-drive", "Только на ПК", "Локальный мир без туннеля") +
-      link("start:" + id + ":1", "users-round", "Для друзей", "Создать адрес e4mc с белым списком"),
+      (w.relay
+        ? link("start:" + id + ":1", "users-round", "Для друзей", "Создать адрес e4mc с белым списком")
+        : w.canInstallRelay
+        ? link("start:" + id + ":1", "users-round", "Для друзей", "Установить e4mc и создать адрес с белым списком")
+        : note(w.relayError || "Для этой сборки нет установленного e4mc. Доступен запуск на этом ПК.")),
   );
 }
 function wizard(mode, id = state.active, packId = "") {
@@ -665,7 +710,7 @@ function wizard(mode, id = state.active, packId = "") {
         ? ""
         : mode === "clone"
           ? "Скопируем сохранение, настройки, белый список и моды. Активную сессию потребуется остановить."
-          : "Выберите сборку из versions или используйте моды существующего мира. Мир создастся при первом запуске Forge 1.20.1.",
+          : "Выберите сборку или используйте моды существующего мира. Версию игры и загрузчик панель определит по выбранной сборке.",
     ) +
       (mode === "edit" ? "" : switcher(["С нуля", "Из сессии"], mode === "clone" ? 1 : 0, "creation")) +
       input(
@@ -696,12 +741,12 @@ function wizard(mode, id = state.active, packId = "") {
             .filter((v) => !state.running || v.id === id)
             .map(
               (v) =>
-                `<option value="${v.id}" ${!packId && v.id === id ? "selected" : ""}>${esc(v.title)} · Forge · ${v.mods.length} мод.</option>`,
+                `<option value="${v.id}" ${!packId && v.id === id ? "selected" : ""}>${esc(v.title)} · ${esc(v.runtimeLabel)} · ${v.mods.length} мод.</option>`,
             )
             .join("")}</optgroup></select></label>`) +
       (mode === "new"
         ? '<div id="pack-preview"></div>' +
-          btn("addPack", ic("plus", 15) + "Добавить сборку из versions", "quiet")
+          btn("addPack", ic("plus", 15) + "Добавить сборку", "quiet")
         : "") +
       coverPicker() +
       buttons(
@@ -739,7 +784,7 @@ function privacy() {
     ) +
       (state.available
         ? input("Название", "title", local().title, 48) +
-          input("Сборка", "pack", (local().pack || "Forge 47.4.32").slice(0, 48), 48) +
+          input("Сборка", "pack", (local().pack || local().runtimeLabel).slice(0, 48), 48) +
           choices.map(([key, k, t, s]) => link("visibility:" + key, k, t, s)).join("")
         : `<p class="copy">${esc(state.reason)}</p>` + buttons(btn("check", "Проверить адрес", "soft"))) +
       (state.audience ? link("visibility:hidden", "lock", "Скрыть сервер", "Остановить показ карточки") : ""),
@@ -760,12 +805,32 @@ function invite(k) {
   );
 }
 function act(action, el) {
-  const [op, id, mid] = action.split(":");
+  const [op, id, mid, invitationId] = action.split(":");
   const submit = (name, data = {}) => {
     closeModal();
     send(name, data);
   };
   switch (op) {
+    case "chooseRecipient":
+      return chooseRecipient(id);
+    case "offerTo":
+      if (modal === "recipient" && bundleDraft) {
+        submit(bundleDraft.op, { ...bundleDraft.data, peer: id });
+        bundleDraft = null;
+      }
+      return;
+    case "bundleView":
+      return reviewBundle(id);
+    case "bundleInstall":
+      if (modal !== "bundleReview" || $("#overlay .dialog").dataset.offer !== id) return;
+      if (state.busy) return toast(state.busy);
+      submit(op, { id });
+      if (page !== "alerts") go("alerts");
+      return;
+    case "bundleStop":
+      return submit(op, { id });
+    case "voice":
+      return submit("voice", { id, mid });
     case "page":
       return go(id);
     case "nav":
@@ -790,16 +855,15 @@ function act(action, el) {
       return find(op === "addfriends");
     case "profile":
       return profile();
+    case "avatarPick":
+      return send("avatarPick");
     case "skin":
+      return selectAvatar(id === "saved" || id === "picked" ? id : +id);
     case "cover":
-      if (op === "skin") avatar = +id;
-      else return chooseCover(id);
-      $("#overlay .picked")?.classList.remove("picked");
-      el.classList.add("picked");
-      return;
+      return chooseCover(id);
     case "saveprofile":
       if (!$("#nickname").value.trim()) return toast("Введите ник.");
-      return submit("profile", { nick: $("#nickname").value, display: $("#display").value, avatar });
+      return send("profile", { nick: $("#nickname").value, display: $("#display").value, avatar });
     case "settings":
       return settings();
     case "theme":
@@ -855,7 +919,7 @@ function act(action, el) {
     case "stop":
       return dialog(
         "stop",
-        heading("Завершить сессию?", "Forge сохранит прогресс и отключит игроков.") +
+        heading("Завершить сессию?", "Сервер сохранит прогресс и отключит игроков.") +
           buttons(btn("close", "Отмена", "quiet") + btn("finish", "Завершить", "primary")),
       );
     case "finish":
@@ -916,32 +980,39 @@ function act(action, el) {
       return go("alerts");
     case "dismiss":
       return send("read", { id, mid, invitation: true });
+    case "acceptInvite":
     case "join": {
       const w = world(id);
-      if (!w) return closeModal();
+      const invite = op === "acceptInvite" && invites().find((e) => e.peer === id && e.id === mid);
+      if (!w || (op === "acceptInvite" && (!invite || invite.game !== w.game)))
+        return toast("Приглашение истекло или сервер пока недоступен.");
+      const approval = state.events.find((e) => e.peer === id && e.game === w.game && e.approved);
+      if (approval) return submit("joinPlay", { id, mid: approval.id });
       sheet = id;
       dialog(
         "join",
         heading(
-          "Запросить вход",
-          "Хост увидит ваш игровой ник. После одобрения адрес появится в уведомлениях.",
+          invite ? "Принять приглашение" : "Запросить вход",
+          "Minecraft " + esc(w.version) + " · " + esc(w.pack) + ". После одобрения найдём подходящую сборку на этом компьютере.",
         ) +
           input(
             "Ник Minecraft",
             "nickname",
-            /^[A-Za-z0-9_]{3,16}$/.test(state.prefs.nick) ? state.prefs.nick : "",
+            state.prefs.gameNick || (/^[A-Za-z0-9_]{3,16}$/.test(state.prefs.nick) ? state.prefs.nick : ""),
             16,
           ) +
-          buttons(btn("request:" + id + ":" + w.game, "Отправить запрос", "primary")),
+          buttons(btn("request:" + id + ":" + w.game + (invite ? ":" + invite.id : ""), "Отправить запрос", "primary")),
       );
       return;
     }
     case "request": {
       const nick = $("#nickname").value.trim();
       if (!/^[A-Za-z0-9_]{3,16}$/.test(nick)) return toast("Укажите 3–16 латинских букв, цифр или знаков _.");
-      submit("join", { id, nick, game: mid });
+      submit("join", { id, nick, game: mid, mid: invitationId });
       return go("alerts");
     }
+    case "joinPlay":
+      return submit("joinPlay", { id, mid });
     case "yes":
     case "deny":
       return send("decide", { id, mid, yes: op === "yes" });
@@ -1011,6 +1082,10 @@ function receive(data) {
   const first = !state,
     prev = state;
   state = JSON.parse(data);
+  if (modal === "bundleReview" && !pendingBundles().some((o) => o.id === $("#overlay .dialog").dataset.offer))
+    closeModal();
+  if (!first && pendingBundles().some((o) => !prev.bundles.some((old) => old.id === o.id && old.state === "pending")))
+    toast("Друг предлагает сборку. Откройте уведомления, чтобы проверить моды.");
   const routed = first || prev.route !== state.route;
   if (routed) {
     page = state.section;
@@ -1039,6 +1114,7 @@ function receive(data) {
     )
       versionDialog(modal === "addPack");
     if (modal === "world") worldView(sheet, slot);
+    if (modal === "user" && prev.people[sheet]?.name !== user(sheet)?.name) userView(sheet);
     if (modal === "settings") settings();
     if (modal === "find" || modal === "people") hits($("#query").value);
   };
@@ -1051,6 +1127,22 @@ new QWebChannel(qt.webChannelTransport, (channel) => {
   bridge.changed.connect(receive);
   bridge.notice.connect(toast);
   bridge.coverChosen.connect(chooseCover);
+  bridge.avatarChosen.connect((image) => {
+    if (modal !== "profile") return;
+    avatar = "picked";
+    $("#avatar-picker").innerHTML = avatarPicker(image);
+    selectAvatar(avatar);
+    $("#avatar-picker .skin").focus();
+  });
+  bridge.profileSaved.connect(() => {
+    if (modal === "profile") closeModal();
+  });
+  bridge.catalogReady.connect(catalogReceived);
+  bridge.catalogProgress.connect((step) => {
+    if (!downloadJob) return;
+    downloadJob.step = step;
+    if (modal === "catalogProgress") catalogProgress(step);
+  });
   bridge.packChoices.connect(showChoices);
   bridge.packReady.connect(showPreview);
   bridge.zipReady.connect(zipDialog);
