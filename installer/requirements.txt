@@ -1,0 +1,14 @@
+PySide6-Addons==6.12.1
+PySide6-Essentials==6.12.1
+PySide6-WebEngine==6.12.1.140
+shiboken6==6.12.1
+minecraft-launcher-lib==8.0
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+urllib3==2.8.1
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12
+packaging==26.4
